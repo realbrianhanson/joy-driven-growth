@@ -43,7 +43,7 @@ export interface FormSettings {
   reviewUrl: string;
 }
 
-export const DEFAULT_BRAND_COLOR = "#1a1714";
+export const DEFAULT_BRAND_COLOR = "#103B31";
 
 export const defaultSettings: FormSettings = {
   name: "Client testimonials",

@@ -1,388 +1,311 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { toast } from "sonner";
-import { ArrowRight, ArrowUpRight, Check, Link2, PanelsTopLeft, Plus, TrendingDown, TrendingUp } from "lucide-react";
-import { supabase } from "@/integrations/supabase/client";
+import {
+  ArrowRight, ArrowUpRight, Check, ChevronRight, ExternalLink, FileUp, Inbox, LayoutGrid,
+  MessageSquareQuote, PanelsTopLeft, PenLine, Plus, Star, TrendingUp, type LucideIcon,
+} from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { useWorkspace } from "@/hooks/use-workspace";
 import { useDashboard } from "@/hooks/use-dashboard";
-import { useForms } from "@/hooks/use-forms";
+import { useWalls } from "@/hooks/use-walls";
+import { useWidgets } from "@/hooks/use-widgets";
 import { useSetTestimonialStatus, useTestimonials } from "@/hooks/use-testimonials";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PageContainer } from "@/components/shared/PageHeader";
-import { ErrorState } from "@/components/shared/States";
+import { EmptyState, ErrorState } from "@/components/shared/States";
 import { PersonAvatar } from "@/components/shared/PersonAvatar";
 import { Stars } from "@/components/shared/Stars";
-import { copyText } from "@/components/shared/CopyButton";
-import { SetupChecklist, type SetupStep } from "@/components/dashboard/SetupChecklist";
-import { TestimonialFormDialog } from "@/components/testimonials/TestimonialFormDialog";
-import { formatCurrency, roleLine, timeAgo } from "@/lib/format";
+import { CopyButton } from "@/components/shared/CopyButton";
+import { RequestPanel, SetupChecklist } from "@/components/dashboard/SetupChecklist";
+import { summarizeReviews } from "@/components/dashboard/workspace";
+import { formatCurrency, pluralize, timeAgo } from "@/lib/format";
+import { maskName, type TestimonialRow } from "@/lib/testimonial";
 import { PUBLIC_APP_URL } from "@/lib/config";
+import { saveErrorMessage } from "@/lib/writes";
 import { cn } from "@/lib/utils";
 
-function greeting(now = new Date()): string {
+const TestimonialFormDialog = lazy(() => import("@/components/testimonials/TestimonialFormDialog").then((m) => ({ default: m.TestimonialFormDialog })));
+const ImportDialog = lazy(() => import("@/components/testimonials/ImportDialog").then((m) => ({ default: m.ImportDialog })));
+
+const INBOX = "/dashboard/testimonials";
+const REVIEW = INBOX + "?status=pending";
+const APPROVED = INBOX + "?status=approved";
+
+function greeting(now: Date): string {
   const hour = now.getHours();
   if (hour < 12) return "Good morning";
   if (hour < 18) return "Good afternoon";
   return "Good evening";
 }
 
-interface StatTileProps {
+interface StatProps {
   label: string;
+  icon: LucideIcon;
   value: ReactNode;
-  detail?: ReactNode;
-  to?: string;
+  detail: ReactNode;
+  to: string;
   highlight?: boolean;
 }
 
-function StatTile({ label, value, detail, to, highlight }: StatTileProps) {
-  const body = (
-    <>
-      <p className="eyebrow">{label}</p>
-      <p className="display mt-3 text-[2.5rem] tabular-nums text-foreground">{value}</p>
-      {detail && <p className="mt-1.5 text-sm text-muted-foreground">{detail}</p>}
-    </>
-  );
-  const className = cn(
-    "block rounded-2xl border bg-card p-5 shadow-subtle",
-    highlight ? "border-gold/60 bg-gold-light/40" : "border-border",
-    to && "card-hover",
-  );
-  return to ? (
-    <Link to={to} className={className}>
-      {body}
+function Stat({ label, icon: Icon, value, detail, to, highlight }: StatProps) {
+  return (
+    <Link to={to} className={cn(
+      "card-hover group flex min-w-0 flex-col rounded-2xl border bg-card p-4 shadow-subtle sm:p-5",
+      highlight && "border-gold/50 bg-gold-light/60",
+    )}>
+      <div className="flex items-start justify-between gap-2 text-sm font-medium text-muted-foreground">
+        {label}
+        <Icon className={cn("mt-0.5 hidden h-4 w-4 shrink-0 min-[430px]:block", highlight && "text-gold-deep")} aria-hidden />
+      </div>
+      <p className="my-2 text-[1.8rem] font-semibold leading-tight tracking-tight tabular-nums [overflow-wrap:anywhere] sm:text-[2.125rem]">{value}</p>
+      <div className="text-[0.8125rem] text-muted-foreground">{detail}</div>
     </Link>
-  ) : (
-    <div className={className}>{body}</div>
   );
 }
 
-/** Published walls and widgets, counted without loading the rows. */
-function useShowcaseCounts(ownerId: string | null) {
-  return useQuery({
-    queryKey: ["showcase-counts", ownerId],
-    enabled: !!ownerId,
-    queryFn: async () => {
-      const [walls, widgets] = await Promise.all([
-        supabase.from("walls").select("id", { count: "exact", head: true }).eq("user_id", ownerId!).eq("is_published", true),
-        supabase.from("widgets").select("id", { count: "exact", head: true }).eq("user_id", ownerId!),
-      ]);
-      return { walls: walls.count ?? 0, widgets: widgets.count ?? 0 };
-    },
-  });
+function SectionLink({ to, label }: { to: string; label: string }) {
+  return (
+    <Link to={to} className="inline-flex shrink-0 items-center gap-1.5 text-sm font-medium text-primary hover:underline hover:underline-offset-4">
+      {label} <ArrowRight className="h-4 w-4" aria-hidden />
+    </Link>
+  );
+}
+
+function reviewText(t: TestimonialRow) {
+  return t.content?.trim() || (t.type === "video" ? "Video testimonial" : t.type === "audio" ? "Voice testimonial" : "No written testimonial");
+}
+
+function ReviewQueue({ rows, canEdit }: { rows: TestimonialRow[]; canEdit: boolean }) {
+  const mutation = useSetTestimonialStatus();
+  const approve = (row: TestimonialRow) => {
+    if (!canEdit || !row.consent_given) return;
+    mutation.mutate({ ids: [row.id], status: "approved" }, {
+      onSuccess: () => toast.success("Testimonial approved"),
+      onError: (err) => toast.error(saveErrorMessage(err, "Could not approve this testimonial. Check permission and try again.")),
+    });
+  };
+
+  return (
+    <section aria-labelledby="review-title" className="rounded-2xl border bg-card shadow-subtle">
+      <div className="flex flex-wrap items-center justify-between gap-3 p-5">
+        <h2 id="review-title" className="text-lg">Needs review</h2>
+        <SectionLink to={REVIEW} label="View all" />
+      </div>
+      <ul className="divide-y divide-border-subtle border-t border-border-subtle">
+        {rows.slice(0, 4).map((t) => (
+          <li key={t.id} className="space-y-3 p-5">
+            <Link to={`${INBOX}/${t.id}`} className="group flex min-w-0 items-start gap-3">
+              <PersonAvatar name={t.author_name} src={t.author_avatar} />
+              <span className="min-w-0 flex-1">
+                <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                  <span className="truncate text-sm font-semibold group-hover:underline">{t.author_name}</span>
+                  <Stars rating={t.rating} size="xs" />
+                  <span className="text-xs text-muted-foreground">{timeAgo(t.created_at)}</span>
+                </span>
+                <span className="mt-1 line-clamp-3 break-words text-sm leading-relaxed text-muted-foreground">{reviewText(t)}</span>
+              </span>
+            </Link>
+            <div className="flex flex-wrap items-center gap-2 sm:pl-[3.25rem]">
+              {canEdit && t.consent_given && (
+                <Button size="sm" onClick={() => approve(t)} disabled={mutation.isPending}>
+                  <Check /> Approve
+                </Button>
+              )}
+              <Button asChild size="sm" variant="outline">
+                <Link to={`${INBOX}/${t.id}`}>{!t.consent_given && canEdit ? "Check permission" : "Open"}</Link>
+              </Button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function ApprovedList({ rows, canEdit }: { rows: TestimonialRow[]; canEdit: boolean }) {
+  return (
+    <section aria-labelledby="approved-title" className="rounded-2xl border bg-card shadow-subtle">
+      <div className="flex flex-wrap items-center justify-between gap-3 p-5">
+        <h2 id="approved-title" className="text-lg">Ready to share</h2>
+        <SectionLink to={APPROVED} label="View all" />
+      </div>
+      <ul className="divide-y divide-border-subtle border-t border-border-subtle">
+        {rows.slice(0, 3).map((t) => (
+          <li key={t.id} className="p-5">
+            <Link to={`${INBOX}/${t.id}`} className="group block">
+              <div className="flex items-center gap-3">
+                <PersonAvatar size="sm" name={maskName(t.author_name, t.display_preference)} src={t.display_preference === "full" ? t.author_avatar : null} />
+                <span className="min-w-0 flex-1 truncate text-sm font-medium group-hover:underline">{maskName(t.author_name, t.display_preference)}</span>
+                <Stars rating={t.rating} />
+                <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+              </div>
+              <p className="quote mt-3 line-clamp-3 break-words text-[1.4rem]">
+                {t.content?.trim() ? <>&ldquo;{t.content.trim()}&rdquo;</> : reviewText(t)}
+              </p>
+            </Link>
+            {canEdit && t.content?.trim() && (
+              <Link to={`/dashboard/content?testimonial=${t.id}`} className="mt-3 inline-flex items-center gap-2 text-sm font-medium text-primary hover:underline">
+                <PenLine className="h-4 w-4" aria-hidden /> Create content
+              </Link>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function Showcase({ canEdit }: { canEdit: boolean }) {
+  const walls = useWalls();
+  const widgets = useWidgets();
+  if (walls.error || widgets.error) {
+    return <ErrorState title="Showcase could not load" onRetry={() => { void walls.refetch(); void widgets.refetch(); }} />;
+  }
+  if (walls.isLoading || widgets.isLoading) return <Skeleton className="h-40 rounded-2xl" />;
+
+  const published = (walls.data ?? []).filter((w) => w.is_published);
+  const active = (widgets.data ?? []).filter((w) => w.is_active);
+  const link = published[0] ? `${PUBLIC_APP_URL}/wall/${published[0].slug}` : "";
+  const createWall = canEdit && !walls.data?.length;
+  const createWidget = canEdit && !widgets.data?.length;
+
+  return (
+    <section aria-labelledby="showcase-title" className="rounded-2xl border bg-card p-5 shadow-subtle">
+      <h2 id="showcase-title" className="text-lg">Showcase</h2>
+      <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
+        {published.length || active.length || !canEdit
+          ? `${pluralize(published.length, "published wall")} · ${pluralize(active.length, "active widget")}`
+          : "Give your approved testimonials a page or add them to your website."}
+      </p>
+      {link && (
+        <div className="mt-4 flex items-center gap-2 rounded-xl border border-border-subtle bg-background px-3 py-2">
+          <a href={link} target="_blank" rel="noopener noreferrer" className="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium hover:underline">
+            <span className="truncate">{published[0].name}</span>
+            <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden />
+          </a>
+          <CopyButton iconOnly text={link} label="Copy published wall link" toastMessage="Wall link copied" />
+        </div>
+      )}
+      <div className="mt-4 divide-y border-t">
+        <Link to={createWall ? "/dashboard/walls/new" : "/dashboard/walls"} className="flex items-center gap-2 py-3 text-sm font-medium hover:underline">
+          <PanelsTopLeft className="h-4 w-4" /> {createWall ? "Build a wall" : "View walls"} <ChevronRight className="ml-auto h-4 w-4" />
+        </Link>
+        <Link to={createWidget ? "/dashboard/widgets/new" : "/dashboard/widgets"} className="flex items-center gap-2 pb-0.5 pt-3 text-sm font-medium hover:underline">
+          <LayoutGrid className="h-4 w-4" /> {createWidget ? "Create a widget" : "View widgets"} <ChevronRight className="ml-auto h-4 w-4" />
+        </Link>
+      </div>
+    </section>
+  );
+}
+
+function Overview({ rows, canEdit }: { rows: TestimonialRow[]; canEdit: boolean }) {
+  const stats = useMemo(() => summarizeReviews(rows), [rows]);
+  const sales = useDashboard();
+  const earners = sales.error ? [] : sales.drivers.filter((d) => d.revenue > 0).slice(0, 5);
+  const salesDetail = sales.revenueTrend
+    ? `${sales.revenueTrend > 0 ? "+" : ""}${sales.revenueTrend}% vs last month`
+    : "Logged this month";
+
+  return (
+    <>
+      <section aria-label="Workspace overview" className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:gap-4">
+        <Stat label="Testimonials" icon={MessageSquareQuote} value={stats.total.toLocaleString()} detail={`${stats.lastWeek} in the last 7 days`} to={INBOX} />
+        <Stat label="Needs review" icon={Inbox} value={stats.pending.length} detail={stats.pending.length ? "Open inbox →" : "All caught up"} to={REVIEW} highlight={stats.pending.length > 0} />
+        <Stat label="Average rating" icon={Star} value={stats.average != null ? stats.average.toFixed(1) : "–"} detail={stats.ratingCount ? pluralize(stats.ratingCount, "rating") : "No ratings yet"} to="/dashboard/analytics" />
+        <Stat label="Sales" icon={TrendingUp} value={sales.isLoading || sales.error ? "–" : formatCurrency(sales.revenueThisMonth)} detail={sales.error ? "Unavailable" : sales.isLoading ? "Loading…" : salesDetail} to="/dashboard/analytics" />
+      </section>
+      {sales.error && <p role="alert" className="text-sm">Sales could not load. <button className="underline" onClick={() => void sales.refetch()}>Try again</button></p>}
+      <div className="grid items-start gap-5 md:grid-cols-[minmax(0,1fr)_minmax(18rem,34%)]">
+        <div className="grid min-w-0 gap-5">
+          {stats.pending.length > 0 && <ReviewQueue rows={stats.pending} canEdit={canEdit} />}
+          {stats.ready.length > 0 && <ApprovedList rows={stats.ready} canEdit={canEdit} />}
+          {!stats.pending.length && !stats.ready.length && (
+            <EmptyState icon={MessageSquareQuote} title="No testimonials ready to share" description="Approved testimonials with recorded permission will appear here." actions={<SectionLink to={INBOX} label="View testimonials" />} />
+          )}
+        </div>
+        <div className="grid min-w-0 gap-5">
+          {canEdit && <RequestPanel />}
+          <Showcase canEdit={canEdit} />
+        </div>
+      </div>
+      {earners.length > 0 && (
+        <section aria-labelledby="earners-title" className="rounded-2xl border bg-card shadow-subtle">
+          <div className="flex flex-wrap items-center justify-between gap-3 p-5">
+            <h2 id="earners-title" className="text-lg">Top earners</h2>
+            <SectionLink to="/dashboard/analytics" label="Results" />
+          </div>
+          <ol className="divide-y divide-border-subtle border-t border-border-subtle">
+            {earners.map((d) => (
+              <li key={d.id}>
+                <Link to={`${INBOX}/${d.id}`} className="flex items-center gap-3 px-5 py-3 transition-colors hover:bg-muted/40">
+                  <span className="w-5 text-sm text-muted-foreground">{d.rank}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-medium">{d.name}</span>
+                    {d.company && <span className="block truncate text-xs text-muted-foreground">{d.company}</span>}
+                  </span>
+                  <span className="shrink-0 text-sm font-semibold tabular-nums text-success">{formatCurrency(d.revenue)}</span>
+                  <ArrowUpRight className="h-4 w-4" aria-hidden />
+                </Link>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
+    </>
+  );
 }
 
 export default function Dashboard() {
-  const navigate = useNavigate();
   const { profile } = useAuth();
-  const { workspaceOwnerId } = useWorkspace();
-  const { data: testimonials, isLoading, error, refetch } = useTestimonials();
-  const { data: forms } = useForms();
-  const { data: showcase } = useShowcaseCounts(workspaceOwnerId);
-  const sales = useDashboard();
-  const statusMutation = useSetTestimonialStatus();
-  const [addOpen, setAddOpen] = useState(false);
+  const { canEdit } = useWorkspace();
+  const { data, isLoading, error, refetch } = useTestimonials();
+  const [dialog, setDialog] = useState<"add" | "import" | null>(null);
+  const firstName = profile?.full_name?.trim().split(/\s+/)[0];
+  const today = new Date();
 
-  useEffect(() => {
-    document.title = "Home | Happy Client";
-  }, []);
-
-  const all = useMemo(() => testimonials ?? [], [testimonials]);
-
-  const stats = useMemo(() => {
-    const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
-    const ratings = all.map((t) => t.rating).filter((r): r is number => r != null && r >= 1);
-    return {
-      total: all.length,
-      thisWeek: all.filter((t) => new Date(t.created_at).getTime() >= weekAgo).length,
-      pending: all.filter((t) => (t.status ?? "pending") === "pending"),
-      approved: all.filter((t) => t.status === "approved"),
-      average: ratings.length > 0 ? ratings.reduce((sum, r) => sum + r, 0) / ratings.length : null,
-      ratingCount: ratings.length,
-    };
-  }, [all]);
-
-  const publishedForm = (forms ?? []).find((f) => f.is_published);
-  const formLink = publishedForm ? `${PUBLIC_APP_URL}/collect/${publishedForm.slug}` : null;
-  const hasFormSubmission = (forms ?? []).some((f) => (f.submission_count ?? 0) > 0) || all.some((t) => !!t.form_id);
-  const firstName = profile?.full_name?.trim().split(/\s+/)[0] || profile?.email?.split("@")[0] || "";
-
-  const copyFormLink = async () => {
-    if (!formLink) return;
-    const ok = await copyText(formLink);
-    if (ok) toast.success("Form link copied", { description: "Paste it in a text or email to a happy client." });
-    else toast.error("Could not copy the link.");
-  };
-
-  const approve = (id: string) => {
-    statusMutation.mutate(
-      { ids: [id], status: "approved" },
-      {
-        onSuccess: () => toast.success("Testimonial approved"),
-        onError: () => toast.error("That did not save. Try again."),
-      },
-    );
-  };
-
-  const steps: SetupStep[] = [
-    {
-      id: "add",
-      title: "Add a testimonial you already have",
-      description: "An email, a text, a review. Paste it in and you have your first one in a minute.",
-      done: stats.total > 0,
-      action: (
-        <Button onClick={() => setAddOpen(true)}>
-          <Plus className="mr-1.5" /> Add one
-        </Button>
-      ),
-    },
-    {
-      id: "form",
-      title: "Make your collection form",
-      description: "Pick a set of questions. You get one link that works for every client.",
-      done: (forms ?? []).length > 0,
-      action: (
-        <Button asChild variant={stats.total > 0 ? "default" : "outline"}>
-          <Link to="/dashboard/forms/new">Create form</Link>
-        </Button>
-      ),
-    },
-    {
-      id: "send",
-      title: "Send the link to one happy client",
-      description: "Text it or email it. Their answer lands here for you to approve.",
-      done: hasFormSubmission,
-      action: formLink ? (
-        <Button variant="outline" onClick={() => void copyFormLink()}>
-          <Link2 className="mr-1.5" /> Copy link
-        </Button>
-      ) : (
-        <Button variant="outline" disabled>
-          Make a form first
-        </Button>
-      ),
-    },
-    {
-      id: "show",
-      title: "Put them where buyers look",
-      description: "Publish a wall page, or add a widget to your website.",
-      done: (showcase?.walls ?? 0) > 0 || (showcase?.widgets ?? 0) > 0,
-      action: (
-        <Button asChild variant="outline">
-          <Link to="/dashboard/walls/new">Build a wall</Link>
-        </Button>
-      ),
-    },
-  ];
-
-  if (error) {
-    return (
-      <PageContainer>
-        <ErrorState title="Your dashboard did not load" error={error} onRetry={() => void refetch()} />
-      </PageContainer>
-    );
-  }
-
-  const salesTrend = sales.revenueTrend;
-  const recentApproved = stats.approved.slice(0, 3);
-  const topEarners = sales.drivers.filter((d) => d.revenue > 0).slice(0, 5);
+  useEffect(() => { document.title = "Home | Happy Client"; }, []);
 
   return (
-    <PageContainer className="space-y-8">
-      <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="display text-[2.5rem] text-foreground">
-            {greeting()}
-            {firstName ? `, ${firstName}` : ""}
-          </h1>
-          <p className="mt-1.5 text-sm text-muted-foreground">
-            {isLoading
-              ? "Loading your testimonials"
-              : stats.pending.length > 0
-                ? `${stats.pending.length} ${stats.pending.length === 1 ? "testimonial is" : "testimonials are"} waiting for your review.`
-                : stats.total > 0
-                  ? "You are all caught up."
-                  : "Here is how to get your first testimonial live."}
+    <PageContainer className="space-y-6 xl:space-y-7">
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div className="min-w-0">
+          <p className="mb-2 text-sm font-medium text-muted-foreground">
+            {today.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}
           </p>
+          <h1 className="break-words text-[1.85rem] font-semibold leading-tight tracking-[-0.045em] sm:text-[2.25rem]">
+            {greeting(today)}{firstName ? `, ${firstName}` : ""}
+          </h1>
         </div>
-        {stats.total > 0 && (
-          <div className="flex flex-wrap gap-2">
-            {formLink && (
-              <Button variant="outline" onClick={() => void copyFormLink()}>
-                <Link2 className="mr-1.5" /> Copy form link
-              </Button>
-            )}
-            <Button onClick={() => setAddOpen(true)}>
-              <Plus className="mr-1.5" /> Add testimonial
-            </Button>
+        {!!data?.length && canEdit && (
+          <div className="flex flex-wrap gap-2 max-[350px]:[&_button]:px-2.5">
+            <Button variant="outline" onClick={() => setDialog("import")}><FileUp /> Import CSV</Button>
+            <Button onClick={() => setDialog("add")}><Plus /> Add testimonial</Button>
           </div>
         )}
       </header>
-
-      {isLoading ? (
-        <div className="space-y-6" role="status" aria-label="Loading dashboard">
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-            {Array.from({ length: 4 }, (_, i) => (
-              <Skeleton key={i} className="h-36 rounded-2xl" />
-            ))}
-          </div>
+      {error ? (
+        <ErrorState title="Your dashboard did not load" error={error} onRetry={() => void refetch()} />
+      ) : isLoading ? (
+        <div className="space-y-5" role="status" aria-label="Loading dashboard">
+          <Skeleton className="h-32 rounded-2xl" />
           <Skeleton className="h-64 rounded-2xl" />
         </div>
+      ) : data?.length ? (
+        <Overview rows={data} canEdit={canEdit} />
+      ) : canEdit ? (
+        <SetupChecklist onAdd={() => setDialog("add")} onImport={() => setDialog("import")} />
       ) : (
-        <>
-          <SetupChecklist steps={steps} />
-
-          {stats.total > 0 && (
-            <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-              <StatTile
-                label="Testimonials"
-                value={stats.total}
-                detail={stats.thisWeek > 0 ? `${stats.thisWeek} new this week` : "None new this week"}
-                to="/dashboard/testimonials"
-              />
-              <StatTile
-                label="To review"
-                value={stats.pending.length}
-                detail={stats.pending.length > 0 ? "Approve the ones you like" : "Nothing waiting"}
-                to="/dashboard/testimonials"
-                highlight={stats.pending.length > 0}
-              />
-              <StatTile
-                label="Average rating"
-                value={stats.average != null ? stats.average.toFixed(1) : "–"}
-                detail={stats.average != null ? <Stars rating={stats.average} /> : "No ratings yet"}
-              />
-              <StatTile
-                label="Sales this month"
-                value={formatCurrency(sales.revenueThisMonth)}
-                detail={
-                  sales.revenueThisMonth > 0 && salesTrend !== 0 ? (
-                    <span className={cn("inline-flex items-center gap-1", salesTrend > 0 ? "text-success" : "text-destructive")}>
-                      {salesTrend > 0 ? <TrendingUp className="h-3.5 w-3.5" /> : <TrendingDown className="h-3.5 w-3.5" />}
-                      {Math.abs(salesTrend)}% vs last month
-                    </span>
-                  ) : (
-                    "Logged against testimonials"
-                  )
-                }
-                to="/dashboard/analytics"
-              />
-            </div>
-          )}
-
-          {stats.pending.length > 0 && (
-            <section aria-labelledby="review-title" className="rounded-2xl border border-border bg-card shadow-subtle">
-              <div className="flex items-center justify-between gap-3 px-6 pb-3 pt-5">
-                <h2 id="review-title" className="display text-[1.5rem] text-foreground">
-                  Waiting for your review
-                </h2>
-                <Button asChild variant="ghost" size="sm">
-                  <Link to="/dashboard/testimonials">
-                    See all <ArrowRight className="ml-1" />
-                  </Link>
-                </Button>
-              </div>
-              <ul className="divide-y divide-border-subtle border-t border-border-subtle">
-                {stats.pending.slice(0, 4).map((t) => (
-                  <li key={t.id} className="flex flex-col gap-3 px-6 py-4 sm:flex-row sm:items-center">
-                    <button type="button" onClick={() => navigate(`/dashboard/testimonials/${t.id}`)} className="flex min-w-0 flex-1 items-start gap-3 text-left">
-                      <PersonAvatar name={t.author_name} src={t.author_avatar} />
-                      <span className="min-w-0 flex-1">
-                        <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                          <span className="text-sm font-semibold text-foreground">{t.author_name}</span>
-                          <Stars rating={t.rating} size="xs" />
-                          <span className="text-xs text-muted-foreground">{timeAgo(t.created_at)}</span>
-                        </span>
-                        <span className="mt-0.5 line-clamp-2 block text-sm text-muted-foreground">
-                          {(t.content ?? "").trim() || (t.type === "video" ? "Video testimonial" : t.type === "audio" ? "Voice testimonial" : "No written text")}
-                        </span>
-                      </span>
-                    </button>
-                    <div className="flex shrink-0 gap-2 sm:ml-4">
-                      <Button size="sm" onClick={() => approve(t.id)} disabled={statusMutation.isPending}>
-                        <Check className="mr-1" /> Approve
-                      </Button>
-                      <Button asChild size="sm" variant="outline">
-                        <Link to={`/dashboard/testimonials/${t.id}`}>Open</Link>
-                      </Button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-
-          {recentApproved.length > 0 && (
-            <section aria-labelledby="approved-title">
-              <div className="mb-4 flex items-center justify-between gap-3">
-                <h2 id="approved-title" className="display text-[1.5rem] text-foreground">
-                  Ready to show off
-                </h2>
-                <div className="flex gap-2">
-                  <Button asChild variant="outline" size="sm">
-                    <Link to="/dashboard/walls">
-                      <PanelsTopLeft className="mr-1.5" /> Walls
-                    </Link>
-                  </Button>
-                  <Button asChild variant="outline" size="sm">
-                    <Link to="/dashboard/widgets">Widgets</Link>
-                  </Button>
-                </div>
-              </div>
-              <div className="grid gap-4 md:grid-cols-3">
-                {recentApproved.map((t) => (
-                  <Link key={t.id} to={`/dashboard/testimonials/${t.id}`} className="card-hover flex flex-col rounded-2xl border border-border bg-card p-5 shadow-subtle">
-                    <Stars rating={t.rating} />
-                    <p className="quote mt-3 line-clamp-4 flex-1 text-[1.1rem] text-foreground">
-                      {(t.content ?? "").trim() ? <>&ldquo;{(t.content ?? "").trim()}&rdquo;</> : t.type === "video" ? "Video testimonial" : "Voice testimonial"}
-                    </p>
-                    <span className="mt-4 flex items-center gap-3">
-                      <PersonAvatar name={t.author_name} src={t.author_avatar} size="sm" />
-                      <span className="min-w-0">
-                        <span className="block truncate text-sm font-semibold text-foreground">{t.author_name}</span>
-                        <span className="block truncate text-xs text-muted-foreground">{roleLine(t.author_title, t.author_company)}</span>
-                      </span>
-                    </span>
-                  </Link>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {topEarners.length > 0 && (
-            <section aria-labelledby="earners-title" className="rounded-2xl border border-border bg-card shadow-subtle">
-              <div className="flex items-center justify-between gap-3 px-6 pb-3 pt-5">
-                <h2 id="earners-title" className="display text-[1.5rem] text-foreground">
-                  Top earners
-                </h2>
-                <Button asChild variant="ghost" size="sm">
-                  <Link to="/dashboard/analytics">
-                    Results <ArrowUpRight className="ml-1" />
-                  </Link>
-                </Button>
-              </div>
-              <ol className="divide-y divide-border-subtle border-t border-border-subtle">
-                {topEarners.map((d) => (
-                  <li key={d.id}>
-                    <Link to={`/dashboard/testimonials/${d.id}`} className="flex items-center gap-4 px-6 py-3 transition-colors hover:bg-muted/40">
-                      <span className="display w-6 text-xl text-gold-deep">{d.rank}</span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-medium text-foreground">{d.name}</span>
-                        {d.company && <span className="block truncate text-xs text-muted-foreground">{d.company}</span>}
-                      </span>
-                      <span className="shrink-0 text-sm font-semibold tabular-nums text-success">{formatCurrency(d.revenue)}</span>
-                    </Link>
-                  </li>
-                ))}
-              </ol>
-            </section>
-          )}
-        </>
+        <EmptyState icon={Inbox} title="No testimonials yet" description="The first reply your team collects will appear here." />
       )}
-
-      <TestimonialFormDialog open={addOpen} onOpenChange={setAddOpen} />
+      {canEdit && dialog && (
+        <Suspense fallback={<p role="status">Opening…</p>}>
+          {dialog === "add"
+            ? <TestimonialFormDialog open onOpenChange={(open) => !open && setDialog(null)} />
+            : <ImportDialog open existing={data ?? []} onOpenChange={(open) => !open && setDialog(null)} />}
+        </Suspense>
+      )}
     </PageContainer>
   );
 }

@@ -12,6 +12,8 @@ import {
   MessageCircle,
   Mic,
   PenLine,
+  Quote,
+  ShieldCheck,
   Video,
   X,
   type LucideIcon,
@@ -25,9 +27,12 @@ import { useFormBySlug } from "@/hooks/use-forms";
 import { MediaCapture } from "@/components/testimonials/MediaCapture";
 import { StarInput } from "@/components/shared/Stars";
 import { CopyButton } from "@/components/shared/CopyButton";
-import { LogoMark } from "@/components/shared/Logo";
+import { CollectionShell } from "@/components/collection/CollectionShell";
+import { InterviewChat, type Interview } from "@/components/collection/InterviewChat";
+import { StoryPreview } from "@/components/collection/StoryPreview";
+import { loadDraft, saveDraft } from "@/components/collection/drafts";
 import { PublicNotice } from "@/components/shared/PublicNotice";
-import { DISPLAY_PREFERENCE_OPTIONS, renderConsentText, type DisplayPreference } from "@/lib/consent";
+import { DEFAULT_CONSENT_TEMPLATE, DISPLAY_PREFERENCE_OPTIONS, renderConsentText, type DisplayPreference } from "@/lib/consent";
 import {
   answersByQuestion,
   composeStory,
@@ -37,41 +42,23 @@ import {
   submitErrorMessage,
 } from "@/lib/form-config";
 import { contentTypeFor, extensionForMime, MAX_PHOTO_BYTES, resizeImageToSquare } from "@/lib/media";
-import { readableTextColor, safeHex } from "@/lib/format";
+import { readableTextColor, roleLine, safeHex } from "@/lib/format";
 import { maskName } from "@/lib/testimonial";
 import { cn } from "@/lib/utils";
 
 type Step = "welcome" | "rate" | "story" | "about" | "permission" | "sending" | "done";
-type Format = "text" | "video" | "audio";
+type Format = "text" | "video" | "audio" | "ai";
+const steps: Step[] = ["rate", "story", "about", "permission"];
+const stepLabels = ["Rating", "Story", "About you", "Review"];
+type PublishedForm = NonNullable<ReturnType<typeof useFormBySlug>["data"]>;
 
 const MIN_TEXT_LENGTH = 15;
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-interface Draft {
-  rating: number;
-  answers: Record<string, string>;
-  freeText: string;
-  note: string;
-  authorName: string;
-  authorEmail: string;
-  authorTitle: string;
-  authorCompany: string;
-}
-
-const draftKey = (slug: string) => `hc-draft:${slug}`;
-
-function loadDraft(slug: string): Partial<Draft> {
-  try {
-    const raw = sessionStorage.getItem(draftKey(slug));
-    return raw ? (JSON.parse(raw) as Partial<Draft>) : {};
-  } catch {
-    return {};
-  }
-}
+const RECORDING_NOTICE = "I understand that people may recognize me from my recording even though my name and photo are hidden.";
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 class UploadError extends Error {}
 
-export default function PublicForm() {
+export default function PublicForm({ interview = false }: { interview?: boolean }) {
   const { slug = "" } = useParams<{ slug: string }>();
   const { data: form, isLoading, error } = useFormBySlug(slug);
 
@@ -84,77 +71,6 @@ export default function PublicForm() {
       return (data as string | null) ?? null;
     },
   });
-
-  const draft = useMemo(() => loadDraft(slug), [slug]);
-
-  const [step, setStep] = useState<Step>("welcome");
-  const [format, setFormat] = useState<Format>("text");
-  const [rating, setRating] = useState(draft.rating ?? 0);
-  const [answers, setAnswers] = useState<Record<string, string>>(draft.answers ?? {});
-  const [freeText, setFreeText] = useState(draft.freeText ?? "");
-  const [note, setNote] = useState(draft.note ?? "");
-  const [media, setMedia] = useState<Blob | null>(null);
-  const [authorName, setAuthorName] = useState(draft.authorName ?? "");
-  const [authorEmail, setAuthorEmail] = useState(draft.authorEmail ?? "");
-  const [authorTitle, setAuthorTitle] = useState(draft.authorTitle ?? "");
-  const [authorCompany, setAuthorCompany] = useState(draft.authorCompany ?? "");
-  const [photo, setPhoto] = useState<Blob | null>(null);
-  const [photoUrl, setPhotoUrl] = useState<string | null>(null);
-  const [photoError, setPhotoError] = useState<string | null>(null);
-  const [consentChecked, setConsentChecked] = useState(false);
-  const [displayPreference, setDisplayPreference] = useState<DisplayPreference>("full");
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [showProblems, setShowProblems] = useState(false);
-  const [sendingLabel, setSendingLabel] = useState("Sending your testimonial");
-
-  const headingRef = useRef<HTMLHeadingElement>(null);
-  const config = useMemo(() => parseFormConfig(form?.custom_questions), [form?.custom_questions]);
-
-  const formats = useMemo<Format[]>(() => {
-    if (!form) return ["text"];
-    const list: Format[] = [];
-    if (form.collect_text) list.push("text");
-    if (form.collect_video) list.push("video");
-    if (form.collect_audio) list.push("audio");
-    return list.length > 0 ? list : ["text"];
-  }, [form]);
-
-  // Keep the chosen format valid, and skip the welcome screen when it is turned off.
-  useEffect(() => {
-    if (!form) return;
-    if (!formats.includes(format)) setFormat(formats[0]);
-    if (!config.welcomeEnabled) setStep((s) => (s === "welcome" ? "rate" : s));
-  }, [form, formats, format, config.welcomeEnabled]);
-
-  // Save written answers as they go, so a refresh or a dropped connection does not lose them.
-  useEffect(() => {
-    if (!slug || step === "done") return;
-    try {
-      const value: Draft = { rating, answers, freeText, note, authorName, authorEmail, authorTitle, authorCompany };
-      sessionStorage.setItem(draftKey(slug), JSON.stringify(value));
-    } catch {
-      /* Private browsing can block storage. The form still works. */
-    }
-  }, [slug, step, rating, answers, freeText, note, authorName, authorEmail, authorTitle, authorCompany]);
-
-  // Move focus and scroll to the top of each new step.
-  useEffect(() => {
-    if (step === "welcome") return;
-    window.scrollTo({ top: 0 });
-    headingRef.current?.focus({ preventScroll: true });
-    setShowProblems(false);
-  }, [step]);
-
-  useEffect(
-    () => () => {
-      if (photoUrl) URL.revokeObjectURL(photoUrl);
-    },
-    [photoUrl],
-  );
-
-  useEffect(() => {
-    if (form) document.title = `${ownerCompany || form.name}: share your experience`;
-  }, [form, ownerCompany]);
 
   if (isLoading) {
     return (
@@ -187,22 +103,112 @@ export default function PublicForm() {
     );
   }
 
+  if (interview && !parseFormConfig(form.custom_questions).aiEnabled) {
+    return (
+      <PublicNotice
+        title="This interview is not available"
+        message="The guided interview is turned off for this form."
+        action={<Button asChild><Link to={`/collect/${slug}`}>Open the regular form</Link></Button>}
+      />
+    );
+  }
+
+  return <ResponseForm key={form.id} form={form} ownerCompany={ownerCompany} interview={interview} />;
+}
+
+function ResponseForm({ form, ownerCompany, interview }: { form: PublishedForm; ownerCompany?: string | null; interview: boolean }) {
+  const { slug } = form;
+  const config = useMemo(() => parseFormConfig(form.custom_questions), [form.custom_questions]);
+  const [draft] = useState(() => loadDraft(form.id));
+  const formats = useMemo<Format[]>(() => {
+    const list: Format[] = [];
+    if (form.collect_text) list.push("text");
+    if (form.collect_video) list.push("video");
+    if (form.collect_audio) list.push("audio");
+    if (config.aiEnabled) list.push("ai");
+    return list.length > 0 ? list : ["text"];
+  }, [form, config.aiEnabled]);
+
+  const [step, setStep] = useState<Step>(config.welcomeEnabled && !interview ? "welcome" : "rate");
+  const [choice, setChoice] = useState<Format>(interview ? "ai" : formats[0]);
+  const format = formats.includes(choice) ? choice : formats[0];
+  const [chat, setChat] = useState<Interview>({
+    messages: [], input: "", draft: draft.interviewText ?? null, editing: draft.interviewText != null,
+  });
+  const [rating, setRating] = useState(draft.rating ?? 0);
+  const [answers, setAnswers] = useState<Record<string, string>>(draft.answers ?? {});
+  const [freeText, setFreeText] = useState(draft.freeText ?? "");
+  const [note, setNote] = useState(draft.note ?? "");
+  const [recordings, setRecordings] = useState<{ video?: Blob | null; audio?: Blob | null }>({});
+  const isRecording = format === "video" || format === "audio";
+  const media = isRecording ? recordings[format] ?? null : null;
+  const [authorName, setAuthorName] = useState("");
+  const [authorEmail, setAuthorEmail] = useState("");
+  const [authorTitle, setAuthorTitle] = useState("");
+  const [authorCompany, setAuthorCompany] = useState("");
+  const [preparingPhoto, setPreparingPhoto] = useState(false);
+  const [acceptedRecording, setAcceptedRecording] = useState(false);
+  const uploaded = useRef(new WeakMap<Blob, string>());
+  const sending = useRef(false);
+  const [photo, setPhoto] = useState<Blob | null>(null);
+  const [photoUrl, setPhotoUrl] = useState<string | null>(null);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [acceptedConsent, setAcceptedConsent] = useState<string | null>(null);
+  const [displayPreference, setDisplayPreference] = useState<DisplayPreference>("full");
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [showProblems, setShowProblems] = useState(false);
+  const [sendingLabel, setSendingLabel] = useState("Sending your testimonial");
+
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    saveDraft(form.id, slug, step === "done" ? null : { rating, answers, freeText, note, interviewText: chat.draft });
+  }, [form.id, slug, step, rating, answers, freeText, note, chat.draft]);
+
+  // Move focus and scroll to the top of each new step.
+  useEffect(() => {
+    window.scrollTo({ top: 0 });
+    headingRef.current?.focus({ preventScroll: true });
+    setShowProblems(false);
+  }, [step, chat.editing]);
+
+  useEffect(
+    () => () => {
+      if (photoUrl) URL.revokeObjectURL(photoUrl);
+    },
+    [photoUrl],
+  );
+
+  useEffect(() => {
+    const previous = document.title;
+    document.title = `Share your experience with ${ownerCompany || form.name}`;
+    return () => { document.title = previous; };
+  }, [form, ownerCompany]);
+
   const company = ownerCompany?.trim() || form.name;
-  const brand = safeHex(form.primary_color, "#1A1714");
+  const brand = safeHex(form.primary_color, "#105341");
   const brandText = readableTextColor(brand);
   const brandButton = { backgroundColor: brand, color: brandText };
-  const consentText = renderConsentText(config.consentText, ownerCompany);
-  const needsPermission = config.consentEnabled || config.nameDisplayEnabled;
+  const preference = config.nameDisplayEnabled ? displayPreference : "full";
+  // Keep custom wording intact. The default should never ask to show a hidden name.
+  const template = config.consentText === DEFAULT_CONSENT_TEMPLATE && preference !== "full"
+    ? DEFAULT_CONSENT_TEMPLATE.replace(
+        "with my name, photo, job title and company",
+        preference === "anonymous"
+          ? "without my name, profile photo, job title or company"
+          : "with my first name, last initial and any photo I provide",
+      )
+    : config.consentText;
+  const consentText = renderConsentText(template, ownerCompany);
+  const consentChecked = acceptedConsent === consentText;
+  const confirmRecording = isRecording && preference === "anonymous";
+  const permissionRecord = confirmRecording ? `${RECORDING_NOTICE}\n\n${consentText}` : consentText;
   const prompts = config.prompts;
   const guided = prompts.length > 0;
   const lowRating = rating > 0 && rating <= 3;
 
-  const steps: Step[] = ["rate", "story", "about", ...(needsPermission ? (["permission"] as Step[]) : [])];
-  const stepNumber = Math.max(1, steps.indexOf(step) + 1);
-  const isLast = step === steps[steps.length - 1];
-
-  const story = guided ? composeStory(prompts, answers) : freeText.trim();
-  const missingPrompt = guided ? firstMissingPrompt(prompts, answers) : null;
+  const isLast = step === "permission";
+  const story = format === "ai" ? chat.draft?.trim() ?? "" : guided ? composeStory(prompts, answers) : freeText.trim();
+  const missingPrompt = format === "text" && guided ? firstMissingPrompt(prompts, answers) : null;
   const emailInvalid = authorEmail.trim().length > 0 && !EMAIL_PATTERN.test(authorEmail.trim());
 
   const problem: string | null = (() => {
@@ -210,37 +216,54 @@ export default function PublicForm() {
       return form.require_rating && rating === 0 ? "Choose a star rating to continue." : null;
     }
     if (step === "story") {
-      if (format !== "text") return media ? null : `Record or upload your ${format} to continue.`;
+      if (isRecording) return media ? null : `Record or upload your ${format} to continue.`;
       if (missingPrompt) return "Answer the questions marked required.";
-      if (story.length < MIN_TEXT_LENGTH) return "Write a sentence or two to continue.";
+      if (story.length < MIN_TEXT_LENGTH) return `Write at least ${MIN_TEXT_LENGTH} characters to continue.`;
       if (story.length > 4000) return "That is over 4,000 characters. Trim it a little.";
       return null;
     }
     if (step === "about") {
       if (!authorName.trim()) return "Enter your name to continue.";
       if (emailInvalid) return "That email address does not look right.";
-      if (form.require_photo && !photo) return "Add a photo to continue.";
+      if (preparingPhoto) return "Please wait while your photo is prepared.";
+      if (form.require_photo && preference !== "anonymous" && !photo) return "Add a photo to continue.";
       return null;
     }
     if (step === "permission") {
-      return config.consentEnabled && !consentChecked ? "Tick the box to give permission." : null;
+      if (config.consentEnabled && permissionRecord.length > 2000) return "The permission statement is too long. Ask the person who sent this form to shorten it.";
+      if (confirmRecording && !acceptedRecording) return "Confirm that you’re comfortable sharing the recording.";
+      return config.consentEnabled && !consentChecked ? "Check the permission box before sending." : null;
     }
     return null;
   })();
 
+  const goTo = (next: Step) => {
+    setSubmitError(null);
+    setAcceptedConsent(null);
+    setAcceptedRecording(false);
+    setStep(next);
+  };
+
   const goBack = () => {
     const index = steps.indexOf(step);
-    if (index <= 0) setStep(config.welcomeEnabled ? "welcome" : "rate");
-    else setStep(steps[index - 1]);
+    if (index <= 0) goTo(config.welcomeEnabled ? "welcome" : "rate");
+    else goTo(steps[index - 1]);
   };
 
   const upload = async (file: Blob, path: string, contentType: string): Promise<string> => {
+    // A retry after an interrupted submission must reuse already uploaded files.
+    const existing = uploaded.current.get(file);
+    if (existing) return existing;
     const { error: uploadError } = await supabase.storage.from("videos").upload(path, file, { contentType, upsert: false });
     if (uploadError) throw new UploadError(uploadError.message);
-    return supabase.storage.from("videos").getPublicUrl(path).data.publicUrl;
+    const url = supabase.storage.from("videos").getPublicUrl(path).data.publicUrl;
+    uploaded.current.set(file, url);
+    return url;
   };
 
   const handleSubmit = async () => {
+    if (sending.current) return;
+    sending.current = true;
     const returnTo = step;
     setSubmitError(null);
     setStep("sending");
@@ -249,7 +272,7 @@ export default function PublicForm() {
       let audio_url: string | undefined;
       let author_avatar: string | undefined;
 
-      if (format !== "text" && media) {
+      if (isRecording && media) {
         setSendingLabel(format === "video" ? "Uploading your video" : "Uploading your recording");
         const ext = extensionForMime(media.type, format);
         const url = await upload(media, `submissions/${slug}/${crypto.randomUUID()}.${ext}`, contentTypeFor(media.type, format));
@@ -257,13 +280,13 @@ export default function PublicForm() {
         else audio_url = url;
       }
 
-      if (photo && displayPreference !== "anonymous") {
+      if (photo && preference !== "anonymous") {
         setSendingLabel("Uploading your photo");
         author_avatar = await upload(photo, `submissions/${slug}/${crypto.randomUUID()}.jpg`, "image/jpeg");
       }
 
       setSendingLabel("Sending your testimonial");
-      const content = format === "text" ? story : note.trim() || undefined;
+      const content = isRecording ? note.trim() || undefined : story;
       const { data, error: invokeError } = await supabase.functions.invoke("submit-testimonial", {
         body: {
           form_slug: slug,
@@ -271,32 +294,28 @@ export default function PublicForm() {
           rating: rating >= 1 && rating <= 5 ? rating : undefined,
           author_name: authorName.trim(),
           author_email: authorEmail.trim() || undefined,
-          author_title: authorTitle.trim() || undefined,
-          author_company: authorCompany.trim() || undefined,
+          author_title: preference === "full" ? authorTitle.trim() || undefined : undefined,
+          author_company: preference === "full" ? authorCompany.trim() || undefined : undefined,
           author_avatar,
-          type: format,
+          type: isRecording ? format : "text",
           video_url,
           audio_url,
           custom_fields: format === "text" && guided ? answersByQuestion(prompts, answers) : {},
-          source: "form",
+          source: format === "ai" ? "ai_interview" : "form",
+          already_developed: format === "ai",
+          developed_content: format === "ai" ? story : undefined,
           consent_given: config.consentEnabled ? consentChecked : false,
-          consent_text: config.consentEnabled ? consentText : undefined,
-          display_preference: config.nameDisplayEnabled ? displayPreference : "full",
+          consent_text: config.consentEnabled ? permissionRecord : undefined,
+          display_preference: preference,
         },
       });
       if (invokeError) throw invokeError;
-      const code = (data as { error?: string } | null)?.error;
-      if (code) {
-        setSubmitError(submitErrorMessage(code));
+      if (!data?.ok || !data.testimonial?.id) {
+        setSubmitError(submitErrorMessage(data?.error));
         setStep(returnTo);
         return;
       }
 
-      try {
-        sessionStorage.removeItem(draftKey(slug));
-      } catch {
-        /* nothing to clear */
-      }
       setStep("done");
 
       const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -306,13 +325,14 @@ export default function PublicForm() {
         }, 250);
       }
     } catch (err) {
-      console.error("Testimonial submit failed:", err);
       if (err instanceof UploadError) {
         setSubmitError("Your file did not upload. Check your connection and try again. A shorter recording uploads faster.");
       } else {
         setSubmitError(submitErrorMessage(await readFunctionErrorCode(err)));
       }
       setStep(returnTo);
+    } finally {
+      sending.current = false;
     }
   };
 
@@ -325,7 +345,7 @@ export default function PublicForm() {
       void handleSubmit();
       return;
     }
-    setStep(steps[steps.indexOf(step) + 1]);
+    goTo(steps[steps.indexOf(step) + 1]);
   };
 
   const handlePhoto = async (file: File | undefined) => {
@@ -339,12 +359,15 @@ export default function PublicForm() {
       setPhotoError("That photo is larger than 8 MB. Choose a smaller one.");
       return;
     }
+    setPreparingPhoto(true);
     try {
       const resized = await resizeImageToSquare(file);
       setPhoto(resized);
       setPhotoUrl(URL.createObjectURL(resized));
     } catch {
       setPhotoError("That photo could not be read. Try a different one.");
+    } finally {
+      setPreparingPhoto(false);
     }
   };
 
@@ -358,19 +381,21 @@ export default function PublicForm() {
     <div className="mt-8">
       {(submitError || (showProblems && problem)) && (
         <p role="alert" className="mb-4 rounded-lg border border-destructive/25 bg-destructive-light px-3.5 py-2.5 text-sm text-destructive">
-          {submitError ?? problem}
+          {(showProblems && problem) || submitError}
         </p>
       )}
-      <div className="flex items-center justify-between gap-3">
-        <Button type="button" variant="ghost" onClick={goBack}>
-          <ArrowLeft className="mr-1.5" /> Back
-        </Button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {(step !== "rate" || config.welcomeEnabled) && (
+          <Button type="button" variant="ghost" className="px-2" onClick={goBack}>
+            <ArrowLeft /> Back
+          </Button>
+        )}
         <Button
           type="button"
           size="lg"
           onClick={handleNext}
-          aria-disabled={!!problem}
-          className={cn("min-w-[9rem]", problem && "opacity-60")}
+          className="ml-auto min-w-[9rem] px-4 transition hover:brightness-95 sm:px-6"
+          disabled={preparingPhoto}
           style={brandButton}
         >
           {isLast ? "Send testimonial" : "Continue"}
@@ -381,393 +406,397 @@ export default function PublicForm() {
   );
 
   return (
-    <div className="min-h-screen bg-background">
-      <div className="h-1 w-full" style={{ backgroundColor: brand }} aria-hidden="true" />
-      <main className="mx-auto w-full max-w-xl px-4 pb-10 pt-8 sm:pt-12">
-        <header className="mb-6 flex items-center justify-center">
-          {form.logo_url ? (
-            <img src={form.logo_url} alt={company} className="h-10 max-w-[12rem] object-contain" />
-          ) : (
-            <p className="display text-2xl text-foreground">{company}</p>
-          )}
-        </header>
+    <CollectionShell company={company} brand={brand} logo={form.logo_url} steps={stepLabels} current={steps.indexOf(step)}>
+      {step === "welcome" && (
+        <div className="animate-fade-in py-3 text-center sm:py-6">
+          <span className="mx-auto mb-6 flex h-16 w-16 -rotate-6 items-center justify-center rounded-[1.4rem] bg-gold-light text-gold-deep">
+            <Quote aria-hidden="true" className="h-8 w-8 fill-current" />
+          </span>
+          <h1 ref={headingRef} tabIndex={-1} className="display outline-none text-[2.5rem] text-foreground text-balance sm:text-[3rem]">
+            {form.welcome_title?.trim() || "Share your experience"}
+          </h1>
+          <p className="mx-auto mt-3 max-w-md text-base text-muted-foreground text-pretty">
+            {form.welcome_message?.trim() || `Tell ${company} how it went. Your words help other people decide.`}
+          </p>
+          <Button type="button" size="lg" className="mt-8 w-full sm:w-auto sm:min-w-[14rem]" style={brandButton} onClick={() => setStep("rate")}>
+            Get started <ArrowRight className="ml-1.5" />
+          </Button>
+          <p className="mt-4 flex items-center justify-center gap-2 text-sm text-muted-foreground">
+            <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" /> You’ll review your story before sending.
+          </p>
+        </div>
+      )}
 
-        <div className="rounded-2xl border border-border bg-card shadow-subtle">
-          {step !== "welcome" && step !== "sending" && step !== "done" && (
-            <div className="border-b border-border-subtle px-6 pb-4 pt-5 sm:px-8">
-              <div className="mb-2 flex items-center justify-between text-xs text-muted-foreground">
-                <span>
-                  Step {stepNumber} of {steps.length}
-                </span>
+      {step === "rate" && (
+        <div className="animate-fade-in">
+          <StepHeading ref={headingRef} title={`How was your experience with ${company}?`} />
+          <div className="mt-6">
+            <StarInput value={rating} onChange={setRating} label="Your rating" />
+            <p className="mt-2 text-center text-sm text-muted-foreground" aria-live="polite">
+              {rating === 0
+                ? form.require_rating
+                  ? "Tap a star to rate."
+                  : "Optional. Tap a star to rate."
+                : ["", "Poor", "Fair", "Good", "Very good", "Excellent"][rating]}
+            </p>
+          </div>
+
+          {!form.require_rating && rating > 0 && (
+            <button type="button" className="mx-auto mt-1 block p-1 text-sm underline" onClick={() => setRating(0)}>Clear rating</button>
+          )}
+
+          {formats.length > 1 && (
+            <fieldset className="mt-6 min-w-0">
+              <legend className="mb-3 text-sm font-medium text-foreground">How would you like to share it?</legend>
+              <div className="grid gap-2.5" role="radiogroup" aria-label="How would you like to share it?">
+                {formats.includes("text") && (
+                  <FormatOption icon={PenLine} label="Write it" hint="Type your answers" selected={format === "text"} onSelect={() => setChoice("text")} brand={brand} />
+                )}
+                {formats.includes("video") && (
+                  <FormatOption icon={Video} label="Record a video" hint={`Up to ${config.videoMaxLength} seconds, from this device`} selected={format === "video"} onSelect={() => setChoice("video")} brand={brand} />
+                )}
+                {formats.includes("audio") && (
+                  <FormatOption icon={Mic} label="Record your voice" hint={`Up to ${config.videoMaxLength} seconds, no camera`} selected={format === "audio"} onSelect={() => setChoice("audio")} brand={brand} />
+                )}
+                {config.aiEnabled && (
+                  <FormatOption icon={MessageCircle} label="Guided interview" hint="Answer a few AI questions, then edit your draft" selected={format === "ai"} onSelect={() => setChoice("ai")} brand={brand} />
+                )}
               </div>
-              <div
-                className="flex gap-1.5"
-                role="progressbar"
-                aria-valuemin={1}
-                aria-valuemax={steps.length}
-                aria-valuenow={stepNumber}
-                aria-label="Progress"
-              >
-                {steps.map((s, i) => (
-                  <span
-                    key={s}
-                    className="h-1.5 flex-1 rounded-full bg-muted transition-colors"
-                    style={i < stepNumber ? { backgroundColor: brand } : undefined}
-                  />
-                ))}
+            </fieldset>
+          )}
+          {footer}
+        </div>
+      )}
+
+      {step === "story" && format === "ai" && (
+        <div className="animate-fade-in">
+          {chat.editing ? (
+            <>
+              <StepHeading ref={headingRef} title="Make it sound like you" hint="Read through your story and change anything that doesn’t feel right." />
+              <label htmlFor="interview-draft" className="sr-only">Your draft</label>
+              <Textarea id="interview-draft" value={chat.draft ?? ""} rows={8} className="mt-5" onChange={(e) => setChat({ ...chat, draft: e.target.value })} />
+              <StoryLength text={story} />
+              {chat.messages.length > 0 && (
+                <Button type="button" variant="link" className="px-0" onClick={() => setChat({ ...chat, editing: false })}>
+                  <MessageCircle /> Back to chat
+                </Button>
+              )}
+              {footer}
+            </>
+          ) : (
+            <>
+              <StepHeading ref={headingRef} title="A quick guided interview" hint="An AI assistant will use your replies to draft a testimonial. Leave out private details. You get the final edit." />
+              <InterviewChat slug={slug} company={company} value={chat} onChange={setChat} onBack={goBack} buttonStyle={brandButton} />
+            </>
+          )}
+        </div>
+      )}
+
+      {step === "story" && format !== "ai" && (
+        <div className="animate-fade-in">
+          <StepHeading
+            ref={headingRef}
+            title={format === "text" ? "Tell us about it" : format === "video" ? "Record your video" : "Record your voice"}
+            hint={
+              lowRating
+                ? "What worked for you? What could have been better?"
+                : format === "text"
+                  ? "Write the way you talk. Specific details beat polished sentences."
+                  : "Relax and speak naturally, like you are telling a friend."
+            }
+          />
+
+          {format === "text" && guided && (
+            <div className="mt-6 space-y-6">
+              {prompts.map((q) => (
+                <PromptField
+                  key={q.id}
+                  label={q.question}
+                  hint={q.helpText}
+                  required={!!q.required}
+                  invalid={showProblems && !!q.required && !(answers[q.id] ?? "").trim()}
+                >
+                  {(id, describedBy) =>
+                    q.type === "short_text" ? (
+                      <Input
+                        id={id}
+                        aria-describedby={describedBy}
+                        required={q.required}
+                        aria-invalid={showProblems && !!q.required && !(answers[q.id] ?? "").trim()}
+                        value={answers[q.id] ?? ""}
+                        onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                        placeholder={q.placeholder}
+                        maxLength={500}
+                      />
+                    ) : (
+                      <Textarea
+                        id={id}
+                        aria-describedby={describedBy}
+                        required={q.required}
+                        aria-invalid={showProblems && !!q.required && !(answers[q.id] ?? "").trim()}
+                        value={answers[q.id] ?? ""}
+                        onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                        placeholder={q.placeholder}
+                        rows={3}
+                        maxLength={2000}
+                        className="resize-y"
+                      />
+                    )
+                  }
+                </PromptField>
+              ))}
+            </div>
+          )}
+
+          {format === "text" && !guided && (
+            <div className="mt-6">
+              <label htmlFor="story" className="sr-only">
+                Your testimonial
+              </label>
+              <Textarea
+                id="story"
+                value={freeText}
+                onChange={(e) => setFreeText(e.target.value)}
+                placeholder={lowRating ? "What happened, and what would have made it better?" : "What problem did you have before? What changed after?"}
+                rows={7}
+                maxLength={4000}
+                className="resize-y"
+              />
+            </div>
+          )}
+
+          {format === "text" && <StoryLength text={story} />}
+
+          {format !== "text" && (
+            <div className="mt-6 space-y-5">
+              {guided && (
+                <div className="rounded-xl bg-muted/50 px-4 py-3.5">
+                  <p className="eyebrow mb-2">Things you could talk about</p>
+                  <ul className="space-y-1.5 text-sm text-foreground">
+                    {prompts.slice(0, 5).map((q) => (
+                      <li key={q.id} className="flex gap-2">
+                        <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-foreground/50" aria-hidden="true" />
+                        {q.question}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <MediaCapture
+                key={format}
+                kind={format}
+                value={media}
+                maxDuration={config.videoMaxLength}
+                onChange={(blob) => setRecordings((prev) => ({ ...prev, [format]: blob }))}
+                accent={brand}
+              />
+              <div>
+                <label htmlFor="note" className="text-sm font-medium text-foreground">
+                  Add a written note <span className="font-normal text-muted-foreground">(optional)</span>
+                </label>
+                <Textarea id="note" value={note} onChange={(e) => setNote(e.target.value)} rows={2} maxLength={2000} className="mt-1.5 resize-y" />
+              </div>
+            </div>
+          )}
+          {footer}
+        </div>
+      )}
+
+      {step === "about" && (
+        <div className="animate-fade-in">
+          <StepHeading ref={headingRef} title="About you" hint={config.nameDisplayEnabled ? `${company} will see your name. Choose below how it should appear in public.` : "Tell us who to credit for your story."} />
+          <div className="mt-6 space-y-4">
+            <TextField label="Your name" required value={authorName} onChange={setAuthorName} autoComplete="name" invalid={showProblems && !authorName.trim()} />
+            <TextField
+              label="Email"
+              optional
+              type="email"
+              value={authorEmail}
+              onChange={setAuthorEmail}
+              autoComplete="email"
+              hint={`Only ${company} sees this. It is never shown publicly.`}
+              invalid={emailInvalid}
+            />
+            {config.nameDisplayEnabled && (
+              <fieldset className="min-w-0">
+                <legend className="mb-2.5 text-sm font-medium">How should your name appear?</legend>
+                <div className="space-y-2">
+                  {DISPLAY_PREFERENCE_OPTIONS.map((option) => (
+                    <label key={option.value} className={cn(
+                      "flex cursor-pointer items-center gap-3 rounded-xl border px-4 py-3 transition-colors",
+                      preference === option.value ? "border-foreground bg-muted/40" : "border-border hover:border-border-hover",
+                    )}>
+                      <input
+                        type="radio"
+                        name="display_preference"
+                        value={option.value}
+                        checked={preference === option.value}
+                        onChange={() => setDisplayPreference(option.value)}
+                        className="h-4 w-4 shrink-0 accent-[hsl(var(--foreground))]"
+                      />
+                      <span className="text-sm font-medium">
+                        {option.value === "anonymous" && isRecording ? "Hide my name and photo" : option.label}
+                        {authorName.trim() && option.value !== "anonymous" && (
+                          <span className="block font-normal text-muted-foreground">{maskName(authorName, option.value)}</span>
+                        )}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+            )}
+            {preference === "full" && (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <TextField label="Job title" optional value={authorTitle} onChange={setAuthorTitle} autoComplete="organization-title" />
+                <TextField label="Company" optional value={authorCompany} onChange={setAuthorCompany} autoComplete="organization" />
+              </div>
+            )}
+
+            {preference !== "anonymous" && <div>
+              <p className="text-sm font-medium text-foreground">
+                Your photo{" "}
+                {form.require_photo ? <span className="text-destructive">*</span> : <span className="font-normal text-muted-foreground">(optional)</span>}
+              </p>
+              <div className="mt-2 flex items-center gap-4">
+                <span className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border bg-muted">
+                  {photoUrl ? <img src={photoUrl} alt="Your photo" className="h-full w-full object-cover" /> : <Camera className="h-5 w-5 text-muted-foreground" strokeWidth={1.75} />}
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex h-9 cursor-pointer items-center rounded-lg border border-input bg-card px-3 text-[0.8125rem] font-medium text-foreground transition-colors hover:bg-muted focus-within:outline focus-within:outline-2 focus-within:outline-ring">
+                    <input type="file" accept="image/*" className="sr-only" disabled={preparingPhoto} onChange={(e) => {
+                      void handlePhoto(e.target.files?.[0]);
+                      e.target.value = "";
+                    }} />
+                    {preparingPhoto ? "Preparing photo…" : photoUrl ? "Change photo" : "Add a photo"}
+                  </label>
+                  {photoUrl && (
+                    <Button type="button" variant="ghost" size="sm" disabled={preparingPhoto} onClick={removePhoto}>
+                      <X className="mr-1" /> Remove
+                    </Button>
+                  )}
+                </div>
+              </div>
+              {photoError && (
+                <p role="alert" className="mt-2 text-sm text-destructive">
+                  {photoError}
+                </p>
+              )}
+            </div>}
+          </div>
+          {footer}
+        </div>
+      )}
+
+      {step === "permission" && (
+        <div className="animate-fade-in">
+          <StepHeading ref={headingRef} title="Review your story" hint={`Check what you’re sending to ${company}.`} />
+          <StoryPreview
+            text={isRecording ? note.trim() : story}
+            media={media}
+            format={isRecording ? format : "text"}
+            rating={rating}
+            author={authorName}
+            role={roleLine(authorTitle, authorCompany)}
+            photo={photoUrl}
+            preference={preference}
+            onEdit={() => goTo("story")}
+          />
+          {confirmRecording && (
+            <label className="mt-5 flex cursor-pointer items-start gap-3 rounded-xl border border-warning/40 bg-warning-light px-4 py-3.5 text-sm">
+              <input type="checkbox" checked={acceptedRecording} onChange={(e) => setAcceptedRecording(e.target.checked)} className="mt-1 h-4 w-4 shrink-0 accent-[hsl(var(--foreground))]" />
+              {RECORDING_NOTICE}
+            </label>
+          )}
+
+          {config.consentEnabled && (
+            <label
+              className={cn(
+                "mt-6 flex cursor-pointer items-start gap-3 rounded-xl border px-4 py-3.5 transition-colors",
+                consentChecked ? "border-foreground bg-muted/40" : "border-border hover:border-border-hover",
+                showProblems && !consentChecked && "border-destructive",
+              )}
+            >
+              <input
+                type="checkbox"
+                checked={consentChecked}
+                onChange={(e) => setAcceptedConsent(e.target.checked ? consentText : null)}
+                className="mt-1 h-4 w-4 shrink-0 accent-[hsl(var(--foreground))]"
+              />
+              <span className="text-sm leading-relaxed text-foreground">{consentText}</span>
+            </label>
+          )}
+          {footer}
+        </div>
+      )}
+
+      {step === "sending" && (
+        <div className="py-10 text-center" role="status" aria-live="polite">
+          <Loader2 className="mx-auto mb-4 h-8 w-8 animate-spin text-muted-foreground" />
+          <p className="text-base font-medium text-foreground">{sendingLabel}</p>
+          <p className="mt-1 text-sm text-muted-foreground">Keep this page open. Video can take a minute on a slow connection.</p>
+        </div>
+      )}
+
+      {step === "done" && (
+        <div className="animate-fade-in text-center">
+          <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-full" style={brandButton}>
+            <Check className="h-7 w-7" strokeWidth={2.5} />
+          </div>
+          <h1 ref={headingRef} tabIndex={-1} className="display text-[2.5rem] text-foreground text-balance outline-none">{form.thank_you_title?.trim() || "Thank you"}</h1>
+          <p className="mx-auto mt-3 max-w-md text-base text-muted-foreground text-pretty">
+            {form.thank_you_message?.trim() || `${company} has your testimonial. It means a lot.`}
+          </p>
+
+          {form.incentive_enabled && form.incentive_value && (
+            <div className="mt-7 rounded-xl border border-gold/40 bg-gold-light/60 px-5 py-4">
+              <p className="eyebrow mb-2 text-gold-deep">Your thank-you</p>
+              <div className="flex items-center justify-center gap-2">
+                <code className="rounded-lg border border-border bg-card px-4 py-2 font-mono text-base font-semibold text-foreground">{form.incentive_value}</code>
+                <CopyButton text={form.incentive_value} iconOnly label="Copy code" />
               </div>
             </div>
           )}
 
-          <div className="px-6 py-7 sm:px-8 sm:py-9">
-            {step === "welcome" && (
-              <div className="animate-fade-in text-center">
-                <h1 className="display text-[2.1rem] text-foreground text-balance">
-                  {form.welcome_title?.trim() || "Share your experience"}
-                </h1>
-                <p className="mx-auto mt-3 max-w-md text-base text-muted-foreground text-pretty">
-                  {form.welcome_message?.trim() || `Tell ${company} how it went. Your words help other people decide.`}
-                </p>
-                <Button type="button" size="lg" className="mt-8 w-full sm:w-auto sm:min-w-[14rem]" style={brandButton} onClick={() => setStep("rate")}>
-                  Get started <ArrowRight className="ml-1.5" />
-                </Button>
-                <p className="mt-3 text-sm text-muted-foreground">Takes about 2 minutes.</p>
-              </div>
-            )}
-
-            {step === "rate" && (
-              <div className="animate-fade-in">
-                <StepHeading ref={headingRef} title={`How was your experience with ${company}?`} />
-                <div className="mt-6">
-                  <StarInput value={rating} onChange={setRating} label="Your rating" />
-                  <p className="mt-2 text-center text-sm text-muted-foreground" aria-live="polite">
-                    {rating === 0
-                      ? form.require_rating
-                        ? "Tap a star to rate."
-                        : "Optional. Tap a star to rate."
-                      : ["", "Poor", "Fair", "Good", "Very good", "Excellent"][rating]}
-                  </p>
-                </div>
-
-                {(formats.length > 1 || config.aiEnabled) && (
-                  <fieldset className="mt-8">
-                    <legend className="mb-3 text-sm font-medium text-foreground">How would you like to share it?</legend>
-                    <div className="grid gap-2.5" role="radiogroup" aria-label="How would you like to share it?">
-                      {formats.includes("text") && (
-                        <FormatOption icon={PenLine} label="Write it" hint="Type your answers" selected={format === "text"} onSelect={() => setFormat("text")} brand={brand} />
-                      )}
-                      {formats.includes("video") && (
-                        <FormatOption icon={Video} label="Record a video" hint={`Up to ${config.videoMaxLength} seconds, from this device`} selected={format === "video"} onSelect={() => setFormat("video")} brand={brand} />
-                      )}
-                      {formats.includes("audio") && (
-                        <FormatOption icon={Mic} label="Record your voice" hint={`Up to ${config.videoMaxLength} seconds, no camera`} selected={format === "audio"} onSelect={() => setFormat("audio")} brand={brand} />
-                      )}
-                    </div>
-                    {config.aiEnabled && (
-                      <Link
-                        to={`/collect/${slug}/ai`}
-                        className="mt-3 flex items-center gap-3 rounded-xl border border-dashed border-border px-4 py-3 text-left transition-colors hover:border-border-hover hover:bg-muted/40"
-                      >
-                        <MessageCircle className="h-5 w-5 shrink-0 text-foreground" strokeWidth={1.75} />
-                        <span>
-                          <span className="block text-sm font-medium text-foreground">Not sure what to write?</span>
-                          <span className="block text-sm text-muted-foreground">Answer a few chat questions and get a draft to approve.</span>
-                        </span>
-                        <ArrowRight className="ml-auto h-4 w-4 shrink-0 text-muted-foreground" />
-                      </Link>
-                    )}
-                  </fieldset>
-                )}
-                {footer}
-              </div>
-            )}
-
-            {step === "story" && (
-              <div className="animate-fade-in">
-                <StepHeading
-                  ref={headingRef}
-                  title={lowRating ? "What went wrong?" : format === "text" ? "Tell us about it" : format === "video" ? "Record your video" : "Record your voice"}
-                  hint={
-                    lowRating
-                      ? "Be honest. Specific feedback is what helps most."
-                      : format === "text"
-                        ? "Write the way you talk. Specific details beat polished sentences."
-                        : "Relax and speak naturally, like you are telling a friend."
-                  }
-                />
-
-                {format === "text" && guided && (
-                  <div className="mt-6 space-y-6">
-                    {prompts.map((q) => (
-                      <PromptField
-                        key={q.id}
-                        label={q.question}
-                        hint={q.helpText}
-                        required={!!q.required}
-                        invalid={showProblems && !!q.required && !(answers[q.id] ?? "").trim()}
-                      >
-                        {(id, describedBy) =>
-                          q.type === "short_text" ? (
-                            <Input
-                              id={id}
-                              aria-describedby={describedBy}
-                              value={answers[q.id] ?? ""}
-                              onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
-                              placeholder={q.placeholder}
-                              maxLength={500}
-                            />
-                          ) : (
-                            <Textarea
-                              id={id}
-                              aria-describedby={describedBy}
-                              value={answers[q.id] ?? ""}
-                              onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
-                              placeholder={q.placeholder}
-                              rows={3}
-                              maxLength={2000}
-                              className="resize-y"
-                            />
-                          )
-                        }
-                      </PromptField>
-                    ))}
-                  </div>
-                )}
-
-                {format === "text" && !guided && (
-                  <div className="mt-6">
-                    <label htmlFor="story" className="sr-only">
-                      Your testimonial
-                    </label>
-                    <Textarea
-                      id="story"
-                      value={freeText}
-                      onChange={(e) => setFreeText(e.target.value)}
-                      placeholder={lowRating ? "What happened, and what would have made it better?" : "What problem did you have before? What changed after?"}
-                      rows={7}
-                      maxLength={4000}
-                      className="resize-y"
-                    />
-                    <p className="mt-2 text-xs text-muted-foreground">
-                      {freeText.trim().length < MIN_TEXT_LENGTH ? "A sentence or two is enough." : `${freeText.trim().length} characters`}
-                    </p>
-                  </div>
-                )}
-
-                {format !== "text" && (
-                  <div className="mt-6 space-y-5">
-                    {guided && (
-                      <div className="rounded-xl bg-muted/50 px-4 py-3.5">
-                        <p className="eyebrow mb-2">Things you could talk about</p>
-                        <ul className="space-y-1.5 text-sm text-foreground">
-                          {prompts.slice(0, 5).map((q) => (
-                            <li key={q.id} className="flex gap-2">
-                              <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-foreground/50" aria-hidden="true" />
-                              {q.question}
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                    <MediaCapture key={format} kind={format} maxDuration={config.videoMaxLength} onChange={setMedia} accent={brand} />
-                    <div>
-                      <label htmlFor="note" className="text-sm font-medium text-foreground">
-                        Add a written note <span className="font-normal text-muted-foreground">(optional)</span>
-                      </label>
-                      <Textarea id="note" value={note} onChange={(e) => setNote(e.target.value)} rows={2} maxLength={2000} className="mt-1.5 resize-y" />
-                    </div>
-                  </div>
-                )}
-                {footer}
-              </div>
-            )}
-
-            {step === "about" && (
-              <div className="animate-fade-in">
-                <StepHeading ref={headingRef} title="About you" hint="So people know a real person said this." />
-                <div className="mt-6 space-y-4">
-                  <TextField label="Your name" required value={authorName} onChange={setAuthorName} autoComplete="name" invalid={showProblems && !authorName.trim()} />
-                  <TextField
-                    label="Email"
-                    optional
-                    type="email"
-                    value={authorEmail}
-                    onChange={setAuthorEmail}
-                    autoComplete="email"
-                    hint={`Only ${company} sees this. It is never shown publicly.`}
-                    invalid={emailInvalid}
-                  />
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <TextField label="Job title" optional value={authorTitle} onChange={setAuthorTitle} autoComplete="organization-title" />
-                    <TextField label="Company" optional value={authorCompany} onChange={setAuthorCompany} autoComplete="organization" />
-                  </div>
-
-                  <div>
-                    <p className="text-sm font-medium text-foreground">
-                      Your photo{" "}
-                      {form.require_photo ? <span className="text-destructive">*</span> : <span className="font-normal text-muted-foreground">(optional)</span>}
-                    </p>
-                    <div className="mt-2 flex items-center gap-4">
-                      <span className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border bg-muted">
-                        {photoUrl ? <img src={photoUrl} alt="Your photo" className="h-full w-full object-cover" /> : <Camera className="h-5 w-5 text-muted-foreground" strokeWidth={1.75} />}
-                      </span>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <label className="inline-flex h-9 cursor-pointer items-center rounded-lg border border-input bg-card px-3 text-[0.8125rem] font-medium text-foreground transition-colors hover:bg-muted focus-within:outline focus-within:outline-2 focus-within:outline-ring">
-                          <input type="file" accept="image/*" className="sr-only" onChange={(e) => void handlePhoto(e.target.files?.[0])} />
-                          {photoUrl ? "Change photo" : "Add a photo"}
-                        </label>
-                        {photoUrl && (
-                          <Button type="button" variant="ghost" size="sm" onClick={removePhoto}>
-                            <X className="mr-1" /> Remove
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-                    {photoError && (
-                      <p role="alert" className="mt-2 text-sm text-destructive">
-                        {photoError}
-                      </p>
-                    )}
+          {config.review.show && (
+            <div className="mt-7 rounded-xl border border-border bg-muted/40 px-5 py-5 text-left">
+              <h2 className="text-center text-base font-semibold text-foreground">
+                {config.review.label ? `Would you also post this on ${config.review.label}?` : "Would you also leave a public review?"}
+              </h2>
+              <p className="mt-1 text-center text-sm text-muted-foreground">It takes under a minute and helps people find {company}.</p>
+              {!isRecording && story && (
+                <div className="mt-4">
+                  <div className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-lg border border-border bg-card p-3 text-sm text-foreground scrollbar-thin">{story}</div>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
+                    <p className="text-xs text-muted-foreground">Copy your words, then paste them into the review.</p>
+                    <CopyButton text={story} label="Copy my words" />
                   </div>
                 </div>
-                {footer}
-              </div>
-            )}
-
-            {step === "permission" && (
-              <div className="animate-fade-in">
-                <StepHeading ref={headingRef} title="One last thing" hint="You decide how this is used." />
-
-                {config.nameDisplayEnabled && (
-                  <fieldset className="mt-6">
-                    <legend className="mb-2.5 text-sm font-medium text-foreground">How should your name appear?</legend>
-                    <div className="space-y-2">
-                      {DISPLAY_PREFERENCE_OPTIONS.map((option) => {
-                        const selected = displayPreference === option.value;
-                        return (
-                          <label
-                            key={option.value}
-                            className={cn(
-                              "flex cursor-pointer items-start gap-3 rounded-xl border px-4 py-3 transition-colors",
-                              selected ? "border-foreground bg-muted/40" : "border-border hover:border-border-hover",
-                            )}
-                          >
-                            <input
-                              type="radio"
-                              name="display_preference"
-                              value={option.value}
-                              checked={selected}
-                              onChange={() => setDisplayPreference(option.value)}
-                              className="mt-1 h-4 w-4 accent-[hsl(var(--foreground))]"
-                            />
-                            <span>
-                              <span className="block text-sm font-medium text-foreground">{option.label}</span>
-                              <span className="block text-sm text-muted-foreground">
-                                Shown as: {maskName(authorName, option.value)}
-                                {option.value === "full" && (authorTitle || authorCompany) ? `, ${[authorTitle, authorCompany].filter(Boolean).join(", ")}` : ""}
-                              </span>
-                            </span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </fieldset>
-                )}
-
-                {config.consentEnabled && (
-                  <label
-                    className={cn(
-                      "mt-6 flex cursor-pointer items-start gap-3 rounded-xl border px-4 py-3.5 transition-colors",
-                      consentChecked ? "border-foreground bg-muted/40" : "border-border hover:border-border-hover",
-                      showProblems && !consentChecked && "border-destructive",
-                    )}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={consentChecked}
-                      onChange={(e) => setConsentChecked(e.target.checked)}
-                      className="mt-1 h-4 w-4 shrink-0 accent-[hsl(var(--foreground))]"
-                    />
-                    <span className="text-sm leading-relaxed text-foreground">{consentText}</span>
-                  </label>
-                )}
-                {footer}
-              </div>
-            )}
-
-            {step === "sending" && (
-              <div className="py-10 text-center" role="status" aria-live="polite">
-                <Loader2 className="mx-auto mb-4 h-8 w-8 animate-spin text-muted-foreground" />
-                <p className="text-base font-medium text-foreground">{sendingLabel}</p>
-                <p className="mt-1 text-sm text-muted-foreground">Keep this page open. Video can take a minute on a slow connection.</p>
-              </div>
-            )}
-
-            {step === "done" && (
-              <div className="animate-fade-in text-center">
-                <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-full" style={brandButton}>
-                  <Check className="h-7 w-7" strokeWidth={2.5} />
-                </div>
-                <h1 className="display text-[2.1rem] text-foreground text-balance">{form.thank_you_title?.trim() || "Thank you"}</h1>
-                <p className="mx-auto mt-3 max-w-md text-base text-muted-foreground text-pretty">
-                  {form.thank_you_message?.trim() || `${company} has your testimonial. It means a lot.`}
-                </p>
-
-                {form.incentive_enabled && form.incentive_value && (
-                  <div className="mt-7 rounded-xl border border-gold/40 bg-gold-light/60 px-5 py-4">
-                    <p className="eyebrow mb-2 text-gold-deep">Your thank-you</p>
-                    <div className="flex items-center justify-center gap-2">
-                      <code className="rounded-lg border border-border bg-card px-4 py-2 font-mono text-base font-semibold text-foreground">{form.incentive_value}</code>
-                      <CopyButton text={form.incentive_value} iconOnly label="Copy code" />
-                    </div>
-                  </div>
-                )}
-
-                {config.review.show && (
-                  <div className="mt-7 rounded-xl border border-border bg-muted/40 px-5 py-5 text-left">
-                    <h2 className="text-center text-base font-semibold text-foreground">
-                      {config.review.label ? `Would you also post this on ${config.review.label}?` : "Would you also leave a public review?"}
-                    </h2>
-                    <p className="mt-1 text-center text-sm text-muted-foreground">It takes under a minute and helps people find {company}.</p>
-                    {format === "text" && story && (
-                      <div className="mt-4">
-                        <div className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-lg border border-border bg-card p-3 text-sm text-foreground scrollbar-thin">{story}</div>
-                        <div className="mt-2 flex items-center justify-between gap-3">
-                          <p className="text-xs text-muted-foreground">Copy your words, then paste them into the review.</p>
-                          <CopyButton text={story} label="Copy my words" />
-                        </div>
-                      </div>
-                    )}
-                    <Button asChild size="lg" className="mt-4 w-full" style={brandButton}>
-                      <a href={config.review.url} target="_blank" rel="noopener noreferrer">
-                        {config.review.label ? `Open ${config.review.label}` : "Leave a review"}
-                        <ExternalLink className="ml-1.5" />
-                      </a>
-                    </Button>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+              )}
+              <Button asChild size="lg" className="mt-4 h-auto min-h-12 w-full whitespace-normal" style={brandButton}>
+                <a href={config.review.url} target="_blank" rel="noopener noreferrer">
+                  {config.review.label ? `Open ${config.review.label}` : "Leave a review"}
+                  <ExternalLink className="ml-1.5" />
+                </a>
+              </Button>
+            </div>
+          )}
         </div>
-
-        <footer className="mt-8 text-center">
-          <a
-            href="/"
-            target="_blank"
-            rel="noopener"
-            className="inline-flex items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
-          >
-            <LogoMark className="h-3.5 w-3.5" />
-            Collected with Happy Client
-          </a>
-        </footer>
-      </main>
-    </div>
+      )}
+    </CollectionShell>
   );
 }
 
 /* ───────────────────────── Pieces ───────────────────────── */
+
+function StoryLength({ text }: { text: string }) {
+  return (
+    <p className={cn("mt-2 text-sm text-muted-foreground", text.length > 4000 && "text-destructive")}>
+      {text.length < MIN_TEXT_LENGTH
+        ? `At least ${MIN_TEXT_LENGTH} characters · ${MIN_TEXT_LENGTH - text.length} to go`
+        : `${text.length.toLocaleString("en-US")} / 4,000 characters`}
+    </p>
+  );
+}
 
 interface StepHeadingProps {
   title: string;
@@ -776,7 +805,7 @@ interface StepHeadingProps {
 
 const StepHeading = forwardRef<HTMLHeadingElement, StepHeadingProps>(({ title, hint }, ref) => (
   <div>
-    <h1 ref={ref} tabIndex={-1} className="display text-[1.85rem] text-foreground text-balance outline-none">
+    <h1 ref={ref} tabIndex={-1} className="display text-[2rem] text-foreground text-balance outline-none sm:text-[2.3rem]">
       {title}
     </h1>
     {hint && <p className="mt-2 text-sm text-muted-foreground">{hint}</p>}
@@ -795,17 +824,14 @@ interface FormatOptionProps {
 
 function FormatOption({ icon: Icon, label, hint, selected, onSelect, brand }: FormatOptionProps) {
   return (
-    <button
-      type="button"
-      role="radio"
-      aria-checked={selected}
-      onClick={onSelect}
+    <label
       className={cn(
-        "flex items-center gap-3 rounded-xl border px-4 py-3 text-left transition-colors",
-        selected ? "bg-muted/40" : "border-border hover:border-border-hover",
+        "flex cursor-pointer items-center gap-3 rounded-xl border px-3.5 py-3 text-left transition-colors focus-within:outline focus-within:outline-2 focus-within:outline-ring",
+        selected ? "bg-muted/50" : "border-border hover:border-border-hover",
       )}
       style={selected ? { borderColor: brand, boxShadow: `inset 0 0 0 1px ${brand}` } : undefined}
     >
+      <input type="radio" name="format" className="sr-only" checked={selected} onChange={onSelect} />
       <Icon className="h-5 w-5 shrink-0 text-foreground" strokeWidth={1.75} />
       <span className="flex-1">
         <span className="block text-sm font-medium text-foreground">{label}</span>
@@ -818,7 +844,7 @@ function FormatOption({ icon: Icon, label, hint, selected, onSelect, brand }: Fo
       >
         {selected && <Check className="h-3 w-3" strokeWidth={3} />}
       </span>
-    </button>
+    </label>
   );
 }
 

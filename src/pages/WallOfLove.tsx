@@ -21,10 +21,15 @@ import { EmptyState, ErrorState } from "@/components/shared/States";
 import { copyText } from "@/components/shared/CopyButton";
 import { useDeleteWall, useUpdateWall, useWalls } from "@/hooks/use-walls";
 import { formatCompact, pluralize, readableTextColor, safeHex } from "@/lib/format";
+import { useWorkspace } from "@/hooks/use-workspace";
+import { useApprovedTestimonials } from "@/components/shared/TestimonialPicker";
 import { PUBLIC_APP_URL } from "@/lib/config";
 
 export default function WallOfLove() {
   const navigate = useNavigate();
+  const { canEdit } = useWorkspace();
+  const { approved, isLoading: loadingStories, error: storyError } = useApprovedTestimonials();
+  const eligible = new Set(approved.map(({ id }) => id));
   const { data: walls, isLoading, error, refetch } = useWalls();
   const deleteMutation = useDeleteWall();
   const updateMutation = useUpdateWall();
@@ -54,6 +59,11 @@ export default function WallOfLove() {
   };
 
   const togglePublished = (id: string, published: boolean) => {
+    if (published && !storyError && !loadingStories && !list.find((entry) => entry.id === id)?.testimonial_ids?.some((item) => eligible.has(item))) {
+      toast.error("Choose an approved testimonial with permission to publish first.");
+      navigate(`/dashboard/walls/${id}`);
+      return;
+    }
     updateMutation.mutate(
       { id, is_published: published },
       {
@@ -69,7 +79,7 @@ export default function WallOfLove() {
         title="Walls"
         description="A wall is one public page with your best testimonials. Share the link anywhere."
         actions={
-          list.length > 0 && (
+          canEdit && list.length > 0 && (
             <Button asChild>
               <Link to="/dashboard/walls/new">
                 <Plus className="mr-1.5" /> New wall
@@ -90,9 +100,9 @@ export default function WallOfLove() {
       ) : list.length === 0 ? (
         <EmptyState
           icon={PanelsTopLeft}
-          title="Build your first wall"
+          title={canEdit ? "Build your first wall" : "No walls yet"}
           description="Pick your best testimonials and get a page you can link from your website, your emails, and your social profiles."
-          actions={
+          actions={canEdit &&
             <Button asChild>
               <Link to="/dashboard/walls/new">
                 <Plus className="mr-1.5" /> Create a wall
@@ -104,26 +114,24 @@ export default function WallOfLove() {
         <ul className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
           {list.map((wall) => {
             const published = !!wall.is_published;
-            const count = wall.testimonial_ids?.length ?? 0;
+            const count = wall.testimonial_ids?.filter((id) => eligible.has(id)).length ?? 0;
             return (
               <li key={wall.id} className="flex flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-subtle">
-                <Link
-                  to={`/dashboard/walls/${wall.id}`}
+                <div
                   className="flex h-24 items-center justify-center border-b border-border-subtle px-5 text-center"
                   style={{ backgroundColor: safeHex(wall.background_color, "#F8F5EE") }}
-                  aria-label={`Edit ${wall.name}`}
                 >
                   <span className="display line-clamp-2 text-xl" style={{ color: readableTextColor(safeHex(wall.background_color, "#F8F5EE")) }}>
                     {wall.header_title?.trim() || wall.name}
                   </span>
-                </Link>
+                </div>
 
                 <div className="flex items-start justify-between gap-3 px-5 pt-4">
                   <div className="min-w-0">
-                    <h2 className="truncate text-base font-semibold text-foreground">{wall.name}</h2>
+                    <h2 className="truncate text-base font-semibold text-foreground">{canEdit ? <Link className="hover:underline" to={`/dashboard/walls/${wall.id}`}>{wall.name}</Link> : wall.name}</h2>
                     <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">/wall/{wall.slug}</p>
                   </div>
-                  <DropdownMenu>
+                  {canEdit && <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button variant="ghost" size="icon" className="-mr-2 -mt-1 h-8 w-8" aria-label={`More actions for ${wall.name}`}>
                         <MoreHorizontal />
@@ -145,28 +153,34 @@ export default function WallOfLove() {
                         <Trash2 className="mr-2 h-4 w-4" /> Delete
                       </DropdownMenuItem>
                     </DropdownMenuContent>
-                  </DropdownMenu>
+                  </DropdownMenu>}
                 </div>
 
                 <div className="mt-3 flex items-end justify-between gap-3 px-5">
                   <p className="text-sm text-muted-foreground">
-                    {pluralize(count, "testimonial")} · {formatCompact(wall.views ?? 0)} {(wall.views ?? 0) === 1 ? "view" : "views"}
+                    {loadingStories ? "Loading…" : storyError ? "Count unavailable" : pluralize(count, "testimonial")} · {formatCompact(wall.views ?? 0)} {(wall.views ?? 0) === 1 ? "view" : "views"}
                   </p>
                   <label className="flex items-center gap-2 text-xs text-muted-foreground">
                     {published ? "Live" : "Draft"}
-                    <Switch checked={published} onCheckedChange={(checked) => togglePublished(wall.id, checked)} aria-label={`Publish ${wall.name}`} />
+                    {canEdit && <Switch disabled={updateMutation.isPending || (!published && (loadingStories || !!storyError))} checked={published} onCheckedChange={(checked) => togglePublished(wall.id, checked)} aria-label={`Publish ${wall.name}`} />}
                   </label>
                 </div>
 
-                <div className="mt-4 flex gap-2 border-t border-border-subtle px-5 py-3">
+                <div className="mt-4 flex flex-wrap gap-2 border-t border-border-subtle px-5 py-3">
                   <Button className="flex-1" onClick={() => void copyLink(wall.slug)} disabled={!published} title={published ? undefined : "Publish the wall to share it"}>
                     <Link2 className="mr-1.5" /> Copy link
                   </Button>
-                  <Button asChild variant="outline" className="flex-1">
+                  {canEdit ? <Button asChild variant="outline" className="flex-1">
                     <Link to={`/dashboard/walls/${wall.id}`}>
                       <Pencil className="mr-1.5" /> Edit
                     </Link>
-                  </Button>
+                  </Button> : published && (
+                    <Button asChild variant="outline" className="flex-1">
+                      <a href={`${PUBLIC_APP_URL}/wall/${wall.slug}`} target="_blank" rel="noopener noreferrer">
+                        <ExternalLink /> Open
+                      </a>
+                    </Button>
+                  )}
                 </div>
               </li>
             );

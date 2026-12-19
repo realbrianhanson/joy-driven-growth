@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 
 interface MediaCaptureProps {
   kind: MediaKind;
+  value: Blob | null;
   /** Longest recording allowed, in seconds. */
   maxDuration?: number;
   /** Called with the recording or uploaded file, and with null when it is removed. */
@@ -30,10 +31,18 @@ function useAudioLevels(stream: MediaStream | null, active: boolean): number[] {
     const AudioCtx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
-    const context = new AudioCtx();
-    const analyser = context.createAnalyser();
-    analyser.fftSize = 128;
-    context.createMediaStreamSource(stream).connect(analyser);
+    let context: AudioContext | undefined;
+    let analyser: AnalyserNode;
+    try {
+      context = new AudioCtx();
+      analyser = context.createAnalyser();
+      analyser.fftSize = 128;
+      context.createMediaStreamSource(stream).connect(analyser);
+    } catch {
+      // Metering is optional, even if an in-app browser blocks Web Audio.
+      void context?.close();
+      return;
+    }
     const data = new Uint8Array(analyser.frequencyBinCount);
     let frame = 0;
 
@@ -60,11 +69,11 @@ function useAudioLevels(stream: MediaStream | null, active: boolean): number[] {
  * Recording in the browser fails in some in-app browsers and on locked-down
  * devices, so uploading a file is always offered as a second way through.
  */
-export function MediaCapture({ kind, maxDuration = 60, onChange, accent }: MediaCaptureProps) {
+export function MediaCapture({ kind, value, maxDuration = 60, onChange, accent }: MediaCaptureProps) {
   const inputId = useId();
   const previewRef = useRef<HTMLVideoElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [upload, setUpload] = useState<{ url: string; name: string } | null>(null);
+  const [restoredUrl, setRestoredUrl] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   const onChangeRef = useRef(onChange);
@@ -81,16 +90,19 @@ export function MediaCapture({ kind, maxDuration = 60, onChange, accent }: Media
     if (previewRef.current && recorder.stream) previewRef.current.srcObject = recorder.stream;
   }, [recorder.stream, recorder.status]);
 
-  useEffect(
-    () => () => {
-      if (upload) URL.revokeObjectURL(upload.url);
-    },
-    [upload],
-  );
+  // The parent retains each attachment separately when someone goes back to edit.
+  useEffect(() => {
+    if (!value || value === recorder.blob) {
+      setRestoredUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(value);
+    setRestoredUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [value, recorder.blob]);
 
   const isVideo = kind === "video";
   const Icon = isVideo ? Camera : Mic;
-  const noun = isVideo ? "video" : "audio";
   const accentStyle = accent ? { backgroundColor: accent, color: readableTextColor(accent) } : undefined;
 
   const handleFile = (file: File | undefined) => {
@@ -102,12 +114,10 @@ export function MediaCapture({ kind, maxDuration = 60, onChange, accent }: Media
     }
     setUploadError(null);
     recorder.reset();
-    setUpload({ url: URL.createObjectURL(file), name: file.name });
     onChange(file);
   };
 
   const clearAll = () => {
-    setUpload(null);
     setUploadError(null);
     recorder.reset();
     onChange(null);
@@ -121,21 +131,22 @@ export function MediaCapture({ kind, maxDuration = 60, onChange, accent }: Media
         id={inputId}
         type="file"
         accept={isVideo ? "video/*" : "audio/*"}
-        className="sr-only"
+        className="peer sr-only"
         onChange={(e) => handleFile(e.target.files?.[0])}
       />
       <label
         htmlFor={inputId}
-        className="inline-flex cursor-pointer items-center gap-1.5 rounded-md text-sm font-medium text-foreground underline decoration-border underline-offset-4 hover:decoration-foreground focus-within:outline focus-within:outline-2 focus-within:outline-ring"
+        className="inline-flex cursor-pointer items-center gap-1.5 rounded-md text-sm font-medium text-foreground underline decoration-border underline-offset-4 hover:decoration-foreground peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-ring"
       >
         <Upload className="h-3.5 w-3.5" />
-        Upload a {noun} file instead
+        Upload {isVideo ? "a video" : "an audio"} file instead
       </label>
     </>
   );
 
   // A finished recording or an uploaded file: play it back.
-  const playbackUrl = upload?.url ?? (recorder.status === "recorded" ? recorder.url : null);
+  const playbackUrl = value === recorder.blob ? recorder.url : restoredUrl;
+  const upload = value instanceof File ? value : null;
   if (playbackUrl) {
     return (
       <div className="space-y-3">
@@ -148,7 +159,7 @@ export function MediaCapture({ kind, maxDuration = 60, onChange, accent }: Media
         )}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-sm text-muted-foreground">
-            {upload ? `Using ${upload.name}` : `Recorded ${formatDuration(recorder.seconds)}. Play it back, then continue.`}
+            {upload ? `Using ${upload.name}` : `${recorder.seconds ? `Recorded ${formatDuration(recorder.seconds)}. ` : ""}Play it back, then continue.`}
           </p>
           <Button type="button" variant="outline" size="sm" onClick={clearAll}>
             <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
@@ -207,10 +218,15 @@ export function MediaCapture({ kind, maxDuration = 60, onChange, accent }: Media
               Stop recording
             </Button>
           ) : (
-            <Button type="button" size="lg" onClick={recorder.start} className="rounded-full px-6" style={accentStyle}>
-              <span className="mr-2 h-3 w-3 rounded-full bg-red-500" aria-hidden="true" />
-              Start recording
-            </Button>
+            <>
+              <Button type="button" size="lg" onClick={recorder.start} className="rounded-full px-6" style={accentStyle}>
+                <span className="mr-2 h-3 w-3 rounded-full bg-red-500" aria-hidden="true" />
+                Start recording
+              </Button>
+              <Button type="button" variant="ghost" className="h-auto min-h-10 whitespace-normal" onClick={clearAll}>
+                Turn off {isVideo ? "camera and microphone" : "microphone"}
+              </Button>
+            </>
           )}
           <p className="text-xs text-muted-foreground">
             {recording
@@ -256,12 +272,14 @@ export function MediaCapture({ kind, maxDuration = 60, onChange, accent }: Media
             disabled={recorder.status === "requesting"}
             style={blocked ? undefined : accentStyle}
             variant={blocked ? "outline" : "default"}
+            className="h-auto min-h-11 whitespace-normal"
           >
             <Icon className="mr-2 h-4 w-4" />
             {blocked ? "Try again" : isVideo ? "Turn on camera" : "Turn on microphone"}
           </Button>
         )}
         {uploadControl}
+        <p className="text-xs text-muted-foreground">Maximum file size 100 MB</p>
         {uploadError && (
           <p role="alert" className="text-sm text-destructive">
             {uploadError}

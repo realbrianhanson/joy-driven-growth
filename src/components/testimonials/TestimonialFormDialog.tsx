@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { baseMimeType, contentTypeFor, extensionForMime, validateMediaFile, type MediaKind } from "@/lib/media";
+import { DISPLAY_PREFERENCE_OPTIONS, type DisplayPreference } from "@/lib/consent";
 import type { TestimonialRow } from "@/lib/testimonial";
 import { cn } from "@/lib/utils";
 
@@ -59,6 +60,7 @@ export function TestimonialFormDialog({ open, onOpenChange, testimonial }: Testi
   const [file, setFile] = useState<File | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [hasPermission, setHasPermission] = useState(false);
+  const [display, setDisplay] = useState<DisplayPreference>("full");
   const [isSaving, setIsSaving] = useState(false);
 
   useEffect(() => {
@@ -72,12 +74,13 @@ export function TestimonialFormDialog({ open, onOpenChange, testimonial }: Testi
     setFile(null);
     setFileError(null);
     setHasPermission(false);
+    setDisplay("full");
     setIsSaving(false);
   }, [open, testimonial]);
 
   const fileKind: MediaKind | null = file ? (baseMimeType(file.type).startsWith("audio/") ? "audio" : "video") : null;
-  const hasBody = content.trim().length > 0 || !!file || (isEdit && testimonial?.type !== "text");
-  const canSave = name.trim().length > 0 && hasBody && (isEdit || hasPermission) && !isSaving;
+  const hasBody = content.trim().length > 0 || !!file || !!(testimonial?.video_url || testimonial?.audio_url);
+  const canSave = name.trim().length > 0 && hasBody && (isEdit || hasPermission) && !isSaving && !fileError;
 
   const handleFile = (picked: File | undefined) => {
     if (!picked) return;
@@ -106,13 +109,17 @@ export function TestimonialFormDialog({ open, onOpenChange, testimonial }: Testi
           author_company: company.trim() || null,
           author_email: email.trim() || null,
           content: content.trim() || null,
+          ...(content.trim() !== (testimonial.content ?? "").trim() ? {
+            developed_content: null, developed_pull_quote: null, developed_one_liner: null, developed_at: null,
+          } : {}),
           rating: rating >= 1 ? rating : null,
         });
         toast.success("Testimonial updated");
       } else {
         let video_url: string | null = null;
         let audio_url: string | null = null;
-        if (file && fileKind && user) {
+        if (!user) throw new Error("Sign in again to add a testimonial.");
+        if (file && fileKind) {
           const path = `${user.id}/${crypto.randomUUID()}.${extensionForMime(file.type, fileKind)}`;
           const { error: uploadError } = await supabase.storage
             .from("videos")
@@ -130,6 +137,7 @@ export function TestimonialFormDialog({ open, onOpenChange, testimonial }: Testi
           content,
           rating: rating >= 1 ? rating : null,
           type: fileKind ?? "text",
+          display_preference: display,
           video_url,
           audio_url,
         });
@@ -144,13 +152,13 @@ export function TestimonialFormDialog({ open, onOpenChange, testimonial }: Testi
 
   return (
     <Dialog open={open} onOpenChange={(next) => !isSaving && onOpenChange(next)}>
-      <DialogContent className="max-h-[92vh] max-w-xl overflow-y-auto">
+      <DialogContent className="max-h-[92dvh] w-[calc(100%-1.5rem)] max-w-xl overflow-y-auto rounded-2xl sm:rounded-2xl [&>*]:min-w-0">
         <DialogHeader>
           <DialogTitle className="display text-[1.75rem] font-normal">{isEdit ? "Edit testimonial" : "Add a testimonial"}</DialogTitle>
           <DialogDescription>
             {isEdit
               ? "Fix typos or trim the length. Keep the meaning the same as what the client said."
-              : "Use this for kind words you already have: an email, a text message, a review, or a video on your phone."}
+              : "Add a quote, video or voice recording. It will be approved for your library once you confirm permission."}
           </DialogDescription>
         </DialogHeader>
 
@@ -161,6 +169,10 @@ export function TestimonialFormDialog({ open, onOpenChange, testimonial }: Testi
                 Client name <span className="text-destructive">*</span>
               </Label>
               <Input id="t-name" className="mt-1.5" value={name} onChange={(e) => setName(e.target.value)} maxLength={200} required autoFocus={!isEdit} />
+            </div>
+            <div className="sm:col-span-2">
+              <Label htmlFor="t-email">Email <span className="font-normal text-muted-foreground">(private, optional)</span></Label>
+              <Input id="t-email" type="email" className="mt-1.5" value={email} onChange={(e) => setEmail(e.target.value)} maxLength={200} />
             </div>
             <div>
               <Label htmlFor="t-title">Job title</Label>
@@ -217,19 +229,27 @@ export function TestimonialFormDialog({ open, onOpenChange, testimonial }: Testi
               </div>
               {fileError && (
                 <p role="alert" className="mt-1.5 text-sm text-destructive">
-                  {fileError}
+                  {fileError} <button type="button" className="underline" onClick={() => { setFileError(null); if (fileInputRef.current) fileInputRef.current.value = ""; }}>Skip file</button>
                 </p>
               )}
             </div>
           )}
 
           {!isEdit && (
+            <div className="space-y-3">
+              <Label htmlFor="t-display">How should their name appear?</Label>
+              <select id="t-display" value={display} onChange={(e) => { setDisplay(e.target.value as DisplayPreference); setHasPermission(false); }}
+                className="block h-10 w-full rounded-lg border border-input bg-card px-2 text-base md:text-sm">
+                {DISPLAY_PREFERENCE_OPTIONS.map(({ value, label }) => <option key={value} value={value}>{value === "anonymous" ? "Anonymous" : label}</option>)}
+              </select>
+              {display !== "full" && file && <p className="text-sm text-warning">Video or voice can still identify this client. Confirm they agreed to share the recording.</p>}
             <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-border px-4 py-3">
               <Checkbox checked={hasPermission} onCheckedChange={(checked) => setHasPermission(checked === true)} className="mt-0.5" />
               <span className="text-sm text-foreground">
                 This is a real testimonial from a real client, and I have their permission to publish it.
               </span>
             </label>
+            </div>
           )}
 
           <DialogFooter className="gap-2 sm:gap-2">

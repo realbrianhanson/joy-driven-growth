@@ -29,8 +29,11 @@
 
   window.addEventListener("message", function (event) {
     if (event.origin !== origin || event.source !== iframe.contentWindow) return;
-    var height = event.data && Number(event.data.hcHeight);
-    if (height >= 0 && height < 20000) iframe.style.height = height + "px";
+    var height = event.data && event.data.hcHeight;
+    if (typeof height !== "number" || !isFinite(height) || height < 0) return;
+    // Long grids can exceed 20,000px. Keep every card reachable even at the cap.
+    iframe.style.height = Math.min(height, 200000) + "px";
+    iframe.setAttribute("scrolling", height > 200000 ? "auto" : "no");
   });
 
   script.parentNode.insertBefore(iframe, script);

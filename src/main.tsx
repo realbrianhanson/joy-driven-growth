@@ -1,6 +1,6 @@
 import "@fontsource-variable/inter";
-import "@fontsource/instrument-serif/400.css";
-import "@fontsource/instrument-serif/400-italic.css";
+import "@fontsource/instrument-serif/latin-400.css";
+import "@fontsource/instrument-serif/latin-400-italic.css";
 import { createRoot } from "react-dom/client";
 import { AuthProvider } from "@/hooks/use-auth";
 import App from "./App.tsx";

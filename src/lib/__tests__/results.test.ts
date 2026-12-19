@@ -81,3 +81,12 @@ describe("computeResults", () => {
     expect(results.buckets.reduce((sum, bucket) => sum + bucket.testimonials, 0)).toBe(3);
   });
 });
+
+it("labels every local day exactly once across a change of clocks", () => {
+  for (const month of [2, 10]) {
+    const date = new Date(2026, month, 13, 13);
+    const rows = Array.from({length: 30}, (_, i) => ({ ...testimonial(0), created_at: new Date(2026, month, 13 - i, 0, 2).toISOString() }));
+    const { buckets } = computeResults(rows, [], 30, date);
+    expect(buckets.every(b => b.testimonials === 1 && new Date(b.start).getHours() === 0)).toBe(true);
+  }
+});

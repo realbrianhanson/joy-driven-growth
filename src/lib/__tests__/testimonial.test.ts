@@ -113,3 +113,7 @@ describe("toCsv", () => {
     expect(toCsv([])).toBe("");
   });
 });
+
+it("keeps formula-like user text literal and preserves numeric fields in exports", () => {
+  expect(parseCsv(toCsv([{ name: " =1+2", quote: "@text", amount: -3 }]))[1]).toEqual(["' =1+2", "'@text", "-3"]);
+});

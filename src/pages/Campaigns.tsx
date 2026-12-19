@@ -81,7 +81,7 @@ function Tile({ label, value, note }: { label: string; value: string; note?: str
 
 /** Text campaigns: send a form link to a list of clients by SMS, and see what was delivered. */
 export default function Campaigns() {
-  const { workspaceOwnerId, isOwner } = useWorkspace();
+  const { workspaceOwnerId, isOwner, canEdit } = useWorkspace();
   const { plan, isLoading: planLoading } = usePlan();
   const queryClient = useQueryClient();
   const [detail, setDetail] = useState<Campaign | null>(null);
@@ -156,11 +156,11 @@ export default function Campaigns() {
   });
 
   const list = campaigns ?? [];
-  const allowance = SMS_MONTHLY_ALLOWANCE[plan] ?? 0;
+  const allowance = SMS_MONTHLY_ALLOWANCE[plan];
   const attempted = list.reduce((sum, c) => sum + (c.sent_count ?? 0), 0);
   const delivered = list.reduce((sum, c) => sum + (c.delivered_count ?? 0), 0);
 
-  const newButton = (
+  const newButton = canEdit && (
     <Button asChild>
       <Link to="/dashboard/campaigns/new">
         <Plus className="mr-1.5 h-4 w-4" />
@@ -197,7 +197,7 @@ export default function Campaigns() {
         <EmptyState
           icon={MessageSquareText}
           title="Ask by text message"
-          description="Paste a list of mobile numbers, write one short message, and every client gets your form link. Most people read a text within minutes."
+          description="Paste a list of mobile numbers, write one short message, and every client gets your form link."
           actions={newButton}
         />
       ) : (
@@ -237,7 +237,7 @@ export default function Campaigns() {
                       </p>
                     </div>
                     <div className="flex items-center gap-1.5">
-                      {isDraft ? (
+                      {isDraft && canEdit ? (
                         <Button asChild variant="outline" size="sm">
                           <Link to={`/dashboard/campaigns/new?draft=${campaign.id}`}>
                             <PenLine className="mr-1.5 h-3.5 w-3.5" />

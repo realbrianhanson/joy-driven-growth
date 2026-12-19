@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
-import { ArrowLeft, ExternalLink, ImagePlus, Loader2, Trash2 } from "lucide-react";
+import { ArrowLeft, Check, ExternalLink, ImagePlus, Loader2, Send, Trash2 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { useWorkspace } from "@/hooks/use-workspace";
+import { formProblem, recoverDraft, storeDraft, type EditorProblem } from "@/components/form-builder/editor";
 import { useAuth } from "@/hooks/use-auth";
 import { useCreateForm, useForm as useFormData, useUpdateForm } from "@/hooks/use-forms";
 import { Button } from "@/components/ui/button";
@@ -21,7 +23,6 @@ import { QuestionsEditor } from "@/components/form-builder/QuestionsEditor";
 import { TemplatePicker, type TemplateChoice } from "@/components/form-builder/TemplatePicker";
 import { DEFAULT_BRAND_COLOR, defaultSettings, toPrompts, type FormSettings, type Question, type ReviewPlatform } from "@/components/form-builder/types";
 import { DEFAULT_CONSENT_TEMPLATE } from "@/lib/consent";
-import { buildReviewUrl } from "@/lib/form-config";
 import { safeHex } from "@/lib/format";
 import { randomSuffix, sanitizeSlugInput, slugify } from "@/lib/slug";
 import { PUBLIC_APP_URL } from "@/lib/config";
@@ -51,38 +52,54 @@ function Panel({ title, description, action, children }: { title: string; descri
   );
 }
 
-function ToggleRow({ label, hint, checked, onChange }: { label: string; hint?: string; checked: boolean; onChange: (checked: boolean) => void }) {
+function ToggleRow({ id, label, hint, checked, onChange }: { id?: string; label: string; hint?: string; checked: boolean; onChange: (checked: boolean) => void }) {
   return (
     <label className="flex cursor-pointer items-start justify-between gap-4">
       <span>
         <span className="block text-sm font-medium text-foreground">{label}</span>
         {hint && <span className="block text-sm text-muted-foreground">{hint}</span>}
       </span>
-      <Switch checked={checked} onCheckedChange={onChange} className="mt-0.5 shrink-0" />
+      <Switch id={id} checked={checked} onCheckedChange={onChange} className="mt-0.5 shrink-0" />
     </label>
   );
 }
 
 export default function FormBuilder() {
-  const navigate = useNavigate();
   const { id } = useParams();
-  const { user, profile } = useAuth();
-  const isNew = !id || id === "new";
+  const [params] = useSearchParams();
+  const { user } = useAuth();
+  const { workspaceOwnerId, canEdit } = useWorkspace();
+  const copy = !id ? params.get("copy") : null;
+  if (!canEdit) return (
+    <PageContainer><ErrorState title="Only the owner or an admin can edit forms" error={new Error("You can still share published forms from the Forms page.")} /></PageContainer>
+  );
+  const draftKey = ["hc-editor", user?.id, workspaceOwnerId, id || "new", copy].join(":");
+  return <Editor key={draftKey} id={id} copy={copy} draftKey={draftKey} />;
+}
 
-  const { data: existingForm, isLoading, error, refetch } = useFormData(isNew ? "" : (id ?? ""));
+function Editor({ id, copy, draftKey }: { id?: string; copy: string | null; draftKey: string }) {
+  const navigate = useNavigate();
+  const { user, profile } = useAuth();
+  const { isOwner } = useWorkspace();
+  const company = isOwner ? profile?.company_name : undefined;
+  const isNew = !id;
+  const source = id || copy || "";
+  const { data: existingForm, isLoading, error, refetch } = useFormData(source);
+  const [draft, setDraft] = useState(() => recoverDraft(draftKey));
+  const [tab, setTab] = useState("questions");
   const createMutation = useCreateForm();
   const updateMutation = useUpdateForm();
 
   const [settings, setSettings] = useState<FormSettings>(defaultSettings);
   const [questions, setQuestions] = useState<Question[]>([]);
   const [initialized, setInitialized] = useState(false);
-  const [showTemplates, setShowTemplates] = useState(isNew);
+  const [showTemplates, setShowTemplates] = useState(!source);
   const [slugTouched, setSlugTouched] = useState(!isNew);
   const [slugTaken, setSlugTaken] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null);
 
-  const suffix = useRef(randomSuffix());
+  const [suffix] = useState(() => randomSuffix());
   const logoInputRef = useRef<HTMLInputElement>(null);
   const set = <K extends keyof FormSettings>(key: K, value: FormSettings[K]) => setSettings((prev) => ({ ...prev, [key]: value }));
 
@@ -93,6 +110,16 @@ export default function FormBuilder() {
   useEffect(() => {
     document.title = `${isNew ? "New form" : "Edit form"} | Happy Client`;
   }, [isNew]);
+
+  // The wide layout always has a dedicated preview beside the editor.
+  useEffect(() => {
+    if (tab !== "preview") return;
+    const media = window.matchMedia("(min-width: 1024px)");
+    const reset = () => { if (media.matches) setTab("questions"); };
+    reset();
+    media.addEventListener("change", reset);
+    return () => media.removeEventListener("change", reset);
+  }, [tab]);
 
   // Load an existing form once.
   useEffect(() => {
@@ -129,32 +156,41 @@ export default function FormBuilder() {
       reviewPlatform: platform,
       reviewUrl: typeof persisted.review_url === "string" ? persisted.review_url : typeof persisted.google_place_id === "string" ? persisted.google_place_id : "",
     };
+    if (copy) {
+      loaded.name = ("Copy of " + loaded.name).slice(0, 80);
+      loaded.published = false;
+      loaded.slug = (slugify(loaded.name, 40) || "testimonials") + "-" + suffix;
+    }
     setSettings(loaded);
     setQuestions(prompts);
-    setSavedSnapshot(JSON.stringify({ settings: loaded, questions: prompts }));
+    setSavedSnapshot(copy ? "" : JSON.stringify({ settings: loaded, questions: prompts }));
     setInitialized(true);
-  }, [existingForm, initialized]);
+  }, [existingForm, initialized, copy, suffix]);
 
   // A new form's link follows its name until someone edits the link by hand.
   useEffect(() => {
-    if (!isNew || slugTouched) return;
+    if (!isNew || slugTouched || !initialized) return;
     const base = slugify(settings.name, 40) || "testimonials";
-    setSettings((prev) => (prev.slug === `${base}-${suffix.current}` ? prev : { ...prev, slug: `${base}-${suffix.current}` }));
-  }, [isNew, slugTouched, settings.name]);
+    setSettings((prev) => (prev.slug === `${base}-${suffix}` ? prev : { ...prev, slug: `${base}-${suffix}` }));
+  }, [isNew, slugTouched, settings.name, initialized, suffix]);
 
   // Check the link is free. Unpublished forms on other accounts are invisible here, so save also handles a clash.
   useEffect(() => {
     const slug = settings.slug;
-    if (slug.length < 3) {
-      setSlugTaken(false);
-      return;
-    }
+    setSlugTaken(false);
+    if (slug.length < 3 || (!isNew && slug === existingForm?.slug)) return;
+    let cancelled = false;
     const timer = setTimeout(async () => {
       const { data } = await supabase.from("forms").select("id").eq("slug", slug).maybeSingle();
-      setSlugTaken(!!data && data.id !== id);
+      if (!cancelled) setSlugTaken(!!data && data.id !== id);
     }, 400);
-    return () => clearTimeout(timer);
-  }, [settings.slug, id]);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [settings.slug, id, isNew, existingForm?.slug]);
+
+  useEffect(() => {
+    if (draft || !initialized) return;
+    storeDraft(draftKey, dirty ? snapshot : undefined);
+  }, [snapshot, draftKey, draft, dirty, initialized]);
 
   useEffect(() => {
     if (!dirty) return;
@@ -174,6 +210,7 @@ export default function FormBuilder() {
       collectText: !choice.videoFirst,
       collectVideo: true,
     };
+    window.scrollTo(0, 0);
     setSettings(next);
     setQuestions(choice.prompts);
     setSavedSnapshot("");
@@ -183,6 +220,7 @@ export default function FormBuilder() {
 
   const uploadLogo = async (file: File | undefined) => {
     if (!file || !user) return;
+    if (logoInputRef.current) logoInputRef.current.value = "";
     if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
       toast.error("Use a PNG, JPG or WebP image.");
       return;
@@ -192,35 +230,37 @@ export default function FormBuilder() {
       return;
     }
     setUploadingLogo(true);
-    const ext = file.type === "image/png" ? "png" : file.type === "image/webp" ? "webp" : "jpg";
-    const path = `${user.id}/${crypto.randomUUID()}.${ext}`;
-    const { error: uploadError } = await supabase.storage.from("logos").upload(path, file, { contentType: file.type, upsert: false });
-    setUploadingLogo(false);
-    if (uploadError) {
+    try {
+      const ext = file.type === "image/png" ? "png" : file.type === "image/webp" ? "webp" : "jpg";
+      const path = `${user.id}/${crypto.randomUUID()}.${ext}`;
+      const logos = supabase.storage.from("logos");
+      const { error } = await logos.upload(path, file, { contentType: file.type, upsert: false });
+      if (error) throw error;
+      set("logo", logos.getPublicUrl(path).data.publicUrl);
+    } catch {
       toast.error("The logo did not upload. Try again.");
-      return;
+    } finally {
+      setUploadingLogo(false);
     }
-    set("logo", supabase.storage.from("logos").getPublicUrl(path).data.publicUrl);
-    if (logoInputRef.current) logoInputRef.current.value = "";
   };
 
-  const validate = (): string | null => {
-    if (!settings.name.trim()) return "Give the form a name.";
-    if (settings.slug.length < 3) return "The link name needs at least 3 characters.";
-    if (slugTaken) return "That link name is already used. Choose another one.";
-    if (!settings.collectText && !settings.collectVideo && !settings.collectAudio) return "Turn on at least one format: written, video or voice.";
-    if (questions.some((q) => !q.question.trim())) return "One question is empty. Write it or delete it.";
-    if (settings.incentiveEnabled && !settings.incentiveValue.trim()) return "Enter the reward clients get, or turn the reward off.";
-    if (settings.reviewPlatform !== "none" && !buildReviewUrl(settings.reviewPlatform, settings.reviewUrl)) return "Add a valid review link, or set the review prompt to None.";
-    return null;
+  const showProblem = (problem: EditorProblem) => {
+    setTab(problem.tab);
+    toast.error(problem.message, { id: "form-validation" });
+    requestAnimationFrame(() => {
+      const element = document.getElementById(problem.field);
+      element?.focus({ preventScroll: true });
+      element?.scrollIntoView({ block: "center" });
+    });
   };
 
   const handleSave = () => {
-    const problem = validate();
-    if (problem) {
-      toast.error(problem);
-      return;
-    }
+    if (uploadingLogo || isSaving) return;
+    const problem = formProblem({ settings, questions }, slugTaken, company);
+    if (problem) return showProblem(problem);
+    if (!isNew && existingForm?.slug !== settings.slug &&
+        !window.confirm("Change this form link? Existing links and printed QR codes will stop working.")) return;
+    toast.dismiss("form-validation");
     const payload = {
       name: settings.name.trim(),
       slug: settings.slug,
@@ -249,7 +289,7 @@ export default function FormBuilder() {
             confetti_enabled: settings.confettiEnabled,
             video_max_length: settings.videoMaxLength,
             consent_enabled: settings.consentEnabled,
-            consent_text: settings.consentText,
+            consent_text: settings.consentText.trim(),
             name_display_enabled: settings.nameDisplayEnabled,
             review_platform: settings.reviewPlatform,
             review_url: settings.reviewUrl.trim(),
@@ -260,14 +300,19 @@ export default function FormBuilder() {
 
     const onError = (err: unknown) => {
       const code = (err as { code?: string } | null)?.code;
-      toast.error(code === "23505" ? "That link name is already used. Choose another one in Settings." : "The form did not save. Try again.");
+      if (code === "23505") {
+        setSlugTaken(true);
+        showProblem({ tab: "settings", field: "form-slug", message: "That link is in use. Choose another one." });
+      } else toast.error("The form did not save. Try again.");
     };
 
     if (isNew) {
       createMutation.mutate(payload, {
         onSuccess: (form) => {
           setSavedSnapshot(snapshot);
-          navigate(`/dashboard/forms?share=${form.id}&new=1`);
+          storeDraft(draftKey);
+          if (!form.is_published) toast.success("Form saved. Turn it on when you’re ready to collect answers.");
+          navigate(form.is_published ? `/dashboard/forms?share=${form.id}&new=1` : "/dashboard/forms", { replace: true });
         },
         onError,
       });
@@ -277,7 +322,8 @@ export default function FormBuilder() {
         {
           onSuccess: () => {
             setSavedSnapshot(snapshot);
-            toast.success("Form saved");
+            storeDraft(draftKey);
+            toast.success(settings.published ? "Live form updated" : "Form saved and paused");
           },
           onError,
         },
@@ -287,10 +333,11 @@ export default function FormBuilder() {
 
   const goBack = () => {
     if (dirty && !window.confirm("You have changes that are not saved. Leave without saving?")) return;
+    storeDraft(draftKey);
     navigate("/dashboard/forms");
   };
 
-  if (!isNew && isLoading) {
+  if (source && (isLoading || (existingForm && !initialized))) {
     return (
       <PageContainer>
         <div className="space-y-4" role="status" aria-label="Loading form">
@@ -301,7 +348,7 @@ export default function FormBuilder() {
     );
   }
 
-  if (!isNew && (error || (!isLoading && !existingForm))) {
+  if (source && (error || (!isLoading && !existingForm))) {
     return (
       <PageContainer>
         <ErrorState title="This form did not load" error={error ?? new Error("It may have been deleted.")} onRetry={() => void refetch()} />
@@ -314,6 +361,28 @@ export default function FormBuilder() {
     );
   }
 
+  if (draft) {
+    return (
+      <PageContainer className="max-w-lg">
+        <Panel title="Resume your unsaved form?" description="This tab has unsaved changes. Restoring them opens the editor without publishing anything.">
+          <p className="break-words font-semibold">{draft.settings.name || "Untitled form"}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={() => {
+              setSettings(draft.settings);
+              setQuestions(draft.questions);
+              setSlugTouched(true);
+              setSavedSnapshot((saved) => saved ?? "");
+              setInitialized(true);
+              setShowTemplates(false);
+              setDraft(null);
+            }}>Resume editing</Button>
+            <Button variant="outline" onClick={() => { storeDraft(draftKey); setDraft(null); }}>Discard changes</Button>
+          </div>
+        </Panel>
+      </PageContainer>
+    );
+  }
+
   if (isNew && showTemplates) {
     return <TemplatePicker onBack={() => navigate("/dashboard/forms")} onPick={handleTemplate} />;
   }
@@ -322,12 +391,12 @@ export default function FormBuilder() {
 
   const questionsTab = (
     <div className="space-y-5">
-      <Panel title="Questions" description="Clients answer these in writing. On video, they see them as talking points.">
+      <Panel title="Questions" description="Clients answer these in writing. The first five also appear as talking points for video and voice.">
         <QuestionsEditor questions={questions} onChange={setQuestions} />
       </Panel>
 
       <Panel title="Formats" description="How clients can answer.">
-        <ToggleRow label="Written" checked={settings.collectText} onChange={(v) => set("collectText", v)} />
+        <ToggleRow id="format-options" label="Written" checked={settings.collectText} onChange={(v) => set("collectText", v)} />
         <ToggleRow label="Video" hint="Recorded in the browser, or uploaded from their phone." checked={settings.collectVideo} onChange={(v) => set("collectVideo", v)} />
         <ToggleRow label="Voice only" hint="For clients who do not want to be on camera." checked={settings.collectAudio} onChange={(v) => set("collectAudio", v)} />
         {(settings.collectVideo || settings.collectAudio) && (
@@ -340,7 +409,7 @@ export default function FormBuilder() {
 
       <Panel title="Rating and photo">
         <ToggleRow label="Require a star rating" hint="Off means clients can skip the stars." checked={settings.requireRating} onChange={(v) => set("requireRating", v)} />
-        <ToggleRow label="Require a photo" hint="Off means the photo is optional. Most clients skip it." checked={settings.requirePhoto} onChange={(v) => set("requirePhoto", v)} />
+        <ToggleRow label="Require a photo" hint="Clients who hide their name can always skip the photo." checked={settings.requirePhoto} onChange={(v) => set("requirePhoto", v)} />
       </Panel>
 
       <Panel
@@ -353,7 +422,8 @@ export default function FormBuilder() {
             <Label htmlFor="ai-prompt">
               What should it ask about? <span className="font-normal text-muted-foreground">(optional)</span>
             </Label>
-            <Textarea id="ai-prompt" className="mt-1.5 resize-y" rows={3} maxLength={1000} value={settings.aiCustomPrompt} onChange={(e) => set("aiCustomPrompt", e.target.value)} placeholder="Example: We are a roofing company. Ask how fast we responded and how the crew treated their home." />
+            <Textarea id="ai-prompt" className="mt-1.5 resize-y" rows={3} maxLength={1000} value={settings.aiCustomPrompt} onChange={(e) => set("aiCustomPrompt", e.target.value)} placeholder="We are a roofing company. Ask how fast we responded and how the crew treated their home." />
+            <p className="mt-2 text-xs text-muted-foreground">Use public details only. Anyone who opens your form can access these instructions.</p>
           </div>
         )}
       </Panel>
@@ -364,7 +434,7 @@ export default function FormBuilder() {
     <div className="space-y-5">
       <Panel title="Brand">
         <div>
-          <Label htmlFor="brand-color">Button colour</Label>
+          <Label htmlFor="brand-color">Button color</Label>
           <div className="mt-1.5 flex items-center gap-2">
             <input
               id="brand-color"
@@ -373,13 +443,13 @@ export default function FormBuilder() {
               onChange={(e) => set("brandColor", e.target.value)}
               className="h-10 w-12 cursor-pointer rounded-lg border border-input bg-card p-1"
             />
-            <Input value={settings.brandColor} onChange={(e) => set("brandColor", e.target.value)} className="w-32 font-mono" aria-label="Button colour hex code" maxLength={7} />
+            <Input id="brand-hex" value={settings.brandColor} onChange={(e) => set("brandColor", e.target.value)} className="w-32 font-mono" aria-label="Button color hex code" maxLength={7} />
           </div>
         </div>
         <div>
           <Label>Logo</Label>
           <input ref={logoInputRef} type="file" accept="image/png,image/jpeg,image/webp" className="sr-only" onChange={(e) => void uploadLogo(e.target.files?.[0])} aria-label="Upload a logo" />
-          <div className="mt-1.5 flex items-center gap-3">
+          <div className="mt-1.5 flex flex-wrap items-center gap-3">
             {settings.logo && (
               <span className="flex h-12 items-center rounded-lg border border-border bg-background px-3">
                 <img src={settings.logo} alt="Your logo" className="h-8 max-w-[10rem] object-contain" />
@@ -390,7 +460,7 @@ export default function FormBuilder() {
               {settings.logo ? "Replace" : "Upload logo"}
             </Button>
             {settings.logo && (
-              <Button type="button" variant="ghost" size="sm" onClick={() => set("logo", null)}>
+              <Button type="button" variant="ghost" size="sm" disabled={uploadingLogo} onClick={() => set("logo", null)}>
                 <Trash2 className="mr-1.5" /> Remove
               </Button>
             )}
@@ -446,7 +516,7 @@ export default function FormBuilder() {
                 setSlugTouched(true);
                 set("slug", sanitizeSlugInput(e.target.value));
               }}
-              className={cn("rounded-l-none font-mono", slugTaken && "border-destructive")}
+              className={cn("min-w-0 rounded-l-none font-mono", slugTaken && "border-destructive")}
               aria-invalid={slugTaken || undefined}
             />
           </div>
@@ -460,7 +530,7 @@ export default function FormBuilder() {
       </Panel>
 
       <Panel title="Permission" description="Get it in writing when they submit, so you never have to ask later.">
-        <ToggleRow label="Ask for permission to publish" hint="Clients tick a box to agree before they send." checked={settings.consentEnabled} onChange={(v) => set("consentEnabled", v)} />
+        <ToggleRow label="Ask for permission to publish" hint="If you switch this off, responses stay private until you record permission separately." checked={settings.consentEnabled} onChange={(v) => set("consentEnabled", v)} />
         {settings.consentEnabled && (
           <div>
             <Label htmlFor="consent-text">What they agree to</Label>
@@ -520,14 +590,15 @@ export default function FormBuilder() {
     </div>
   );
 
-  const preview = <FormPreview settings={settings} questions={questions} company={profile?.company_name ?? null} />;
+  const preview = <FormPreview settings={settings} questions={questions} company={company ?? null} />;
 
   return (
     <div>
-      <div className="sticky top-14 z-30 border-b border-border bg-card/95 backdrop-blur md:top-0">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 sm:px-6">
-          <Button variant="ghost" size="sm" onClick={goBack} className="-ml-2">
-            <ArrowLeft className="mr-1" /> Forms
+      <h1 className="sr-only">{isNew ? "New form" : "Edit form"}</h1>
+      <div className="sticky top-16 z-30 border-b border-border bg-card/95 backdrop-blur lg:top-0">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-2 gap-y-2 px-4 py-3 sm:px-6">
+          <Button variant="ghost" size="sm" onClick={goBack} disabled={isSaving} className="-ml-2">
+            <ArrowLeft /> Forms
           </Button>
           <Label htmlFor="form-name" className="sr-only">Form name</Label>
           <Input
@@ -535,47 +606,57 @@ export default function FormBuilder() {
             value={settings.name}
             onChange={(e) => set("name", e.target.value)}
             maxLength={80}
-            className="h-9 min-w-0 flex-1 border-transparent bg-transparent px-2 text-base font-semibold hover:border-input focus-visible:bg-card sm:max-w-sm"
+            disabled={isSaving}
+            placeholder="Form name"
+            className="h-10 min-w-0 flex-1 bg-background px-3 text-base font-semibold sm:max-w-xs"
           />
-          <div className="ml-auto flex items-center gap-3">
-            <label className="flex items-center gap-2 text-sm text-foreground">
-              <Switch checked={settings.published} onCheckedChange={(v) => set("published", v)} />
-              <span className="hidden sm:inline">{settings.published ? "Accepting answers" : "Turned off"}</span>
+          <div className="ml-auto flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <label className="mr-auto flex items-center gap-2 pr-1 text-sm font-medium">
+              <Switch aria-label="Accept answers" checked={settings.published} disabled={isSaving} onCheckedChange={(v) => set("published", v)} />
+              {settings.published ? "Accept answers" : "Paused"}
             </label>
-            {!isNew && (
-              <Button asChild variant="outline" size="sm">
-                <a href={link} target="_blank" rel="noopener noreferrer">
-                  Open <ExternalLink className="ml-1.5" />
-                </a>
+            {!isNew && !dirty && settings.published && (
+              <>
+                <Button asChild variant="outline" size="icon" aria-label="Open published form">
+                  <a href={link} target="_blank" rel="noopener noreferrer"><ExternalLink /></a>
+                </Button>
+                <Button onClick={() => navigate(`/dashboard/forms?share=${id}`)}><Send /> Share</Button>
+              </>
+            )}
+            {(isNew || dirty || !settings.published) && (
+              <Button onClick={handleSave} disabled={isSaving || uploadingLogo || (!isNew && !dirty)}>
+                {isSaving ? <Loader2 className="animate-spin" /> : !dirty && <Check />}
+                {isNew ? settings.published ? "Publish form" : "Save paused" : dirty ? "Save changes" : "Saved"}
               </Button>
             )}
-            <Button size="sm" onClick={handleSave} disabled={isSaving || (!isNew && !dirty)}>
-              {isSaving && <Loader2 className="mr-1.5 animate-spin" />}
-              {isNew ? "Save form" : dirty ? "Save changes" : "Saved"}
-            </Button>
           </div>
         </div>
       </div>
 
       <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
-        <Tabs defaultValue="questions">
+        <Tabs value={tab} onValueChange={setTab}>
           <div className="grid gap-6 lg:grid-cols-12">
-            <div className="lg:col-span-7">
-              <TabsList className="w-full sm:w-auto">
-                <TabsTrigger value="questions" className="flex-1 sm:flex-none">Questions</TabsTrigger>
-                <TabsTrigger value="look" className="flex-1 sm:flex-none">Look</TabsTrigger>
-                <TabsTrigger value="settings" className="flex-1 sm:flex-none">Settings</TabsTrigger>
-                <TabsTrigger value="preview" className="flex-1 sm:flex-none lg:hidden">Preview</TabsTrigger>
+            <div className="min-w-0 lg:col-span-7">
+              <TabsList aria-label="Edit form" className="grid h-11 w-full grid-cols-[1.25fr_0.8fr_1fr_1fr] rounded-xl lg:grid-cols-3 [&>button]:rounded-lg [&>button]:px-1">
+                <TabsTrigger value="questions">Questions</TabsTrigger>
+                <TabsTrigger value="look">Style</TabsTrigger>
+                <TabsTrigger value="settings">Settings</TabsTrigger>
+                <TabsTrigger value="preview" className="lg:hidden">Preview</TabsTrigger>
               </TabsList>
-              <TabsContent value="questions" className="mt-5">{questionsTab}</TabsContent>
-              <TabsContent value="look" className="mt-5">{lookTab}</TabsContent>
-              <TabsContent value="settings" className="mt-5">{settingsTab}</TabsContent>
-              <TabsContent value="preview" className="mt-5 lg:hidden">{preview}</TabsContent>
+              <fieldset disabled={isSaving} className="min-w-0">
+                <TabsContent value="questions" className="mt-5">{questionsTab}</TabsContent>
+                <TabsContent value="look" className="mt-5">{lookTab}</TabsContent>
+                <TabsContent value="settings" className="mt-5">{settingsTab}</TabsContent>
+                <TabsContent value="preview" className="mt-5 lg:hidden">{preview}</TabsContent>
+              </fieldset>
             </div>
-            <aside className="hidden lg:col-span-5 lg:block" aria-label="Preview">
+            <aside className="hidden min-w-0 lg:col-span-5 lg:block" aria-label="Preview">
               <div className="sticky top-20">
-                <p className="eyebrow mb-2">What clients see</p>
-                <div className="max-h-[calc(100vh-8rem)] overflow-y-auto rounded-2xl scrollbar-thin">{preview}</div>
+                <div className="mb-5 flex h-11 items-center justify-between gap-3">
+                  <h2 className="font-medium">Client preview</h2>
+                  <span className="text-xs text-muted-foreground">{dirty ? "Unsaved changes" : "Saved"}</span>
+                </div>
+                <div className="max-h-[calc(100dvh-10rem)] overflow-y-auto rounded-2xl scrollbar-thin">{preview}</div>
               </div>
             </aside>
           </div>

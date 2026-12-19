@@ -20,6 +20,8 @@ export function useWorkspaceRealtime() {
     const refresh = () => {
       void queryClient.invalidateQueries({ queryKey: ["testimonials"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-stats"] });
+      void queryClient.invalidateQueries({ queryKey: ["forms", workspaceOwnerId] });
+      void queryClient.invalidateQueries({ queryKey: ["analytics"] });
     };
 
     const channel = supabase

@@ -1,4 +1,4 @@
-import { Check, Mic, MoreHorizontal, Pencil, Play, RotateCcw, Star, Trash2, X } from "lucide-react";
+import { Check, Mic, MoreHorizontal, Pencil, Play, RotateCcw, ShieldAlert, Star, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 interface TestimonialCardProps {
   testimonial: TestimonialRow;
   selected: boolean;
+  busy: boolean;
   onSelect: (id: string, selected: boolean) => void;
   onOpen: (id: string) => void;
   onStatus: (id: string, status: TestimonialStatus) => void;
@@ -31,7 +32,7 @@ interface TestimonialCardProps {
 }
 
 /** One testimonial in the inbox. Every action works by touch; nothing hides behind hover. */
-export function TestimonialCard({ testimonial: t, selected, onSelect, onOpen, onStatus, onFeature, onEdit, onDelete, canEdit = true, canDelete = true }: TestimonialCardProps) {
+export function TestimonialCard({ testimonial: t, selected, busy, onSelect, onOpen, onStatus, onFeature, onEdit, onDelete, canEdit = true, canDelete = true }: TestimonialCardProps) {
   const status = t.status ?? "pending";
   const text = (t.content ?? "").trim();
   const role = roleLine(t.author_title, t.author_company);
@@ -41,9 +42,8 @@ export function TestimonialCard({ testimonial: t, selected, onSelect, onOpen, on
   return (
     <article
       className={cn(
-        "group relative flex h-full flex-col rounded-2xl border bg-card transition-shadow hover:shadow-hover",
+        "group relative flex h-full min-w-0 flex-col rounded-2xl border bg-card shadow-subtle transition-all duration-200 hover:border-border-hover hover:shadow-hover",
         selected ? "border-foreground ring-1 ring-foreground" : "border-border",
-        status === "rejected" && "opacity-70",
       )}
     >
       <div className="flex items-center justify-between gap-2 px-5 pt-4">
@@ -53,7 +53,10 @@ export function TestimonialCard({ testimonial: t, selected, onSelect, onOpen, on
             onCheckedChange={(checked) => onSelect(t.id, checked === true)}
             aria-label={`Select testimonial from ${t.author_name}`}
           />
-          <StatusBadge status={status} />
+          <StatusBadge status={status} className={cn(
+            "rounded-full px-2.5 py-1",
+            status === "pending" ? "bg-warning-light" : status === "approved" ? "bg-success-light" : "bg-muted",
+          )} />
         </div>
         {canEdit ? (
         <button
@@ -61,7 +64,7 @@ export function TestimonialCard({ testimonial: t, selected, onSelect, onOpen, on
           onClick={() => onFeature(t.id, !t.is_featured)}
           aria-pressed={!!t.is_featured}
           aria-label={t.is_featured ? "Remove from featured" : "Mark as featured"}
-          className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          className="rounded-lg p-2.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
         >
           <Star className={cn("h-4 w-4", t.is_featured && "fill-gold text-gold")} strokeWidth={1.75} />
         </button>
@@ -70,9 +73,16 @@ export function TestimonialCard({ testimonial: t, selected, onSelect, onOpen, on
         )}
       </div>
 
-      <button type="button" onClick={() => onOpen(t.id)} className="flex flex-1 flex-col px-5 pb-4 pt-3 text-left outline-none">
+      <button type="button" onClick={() => onOpen(t.id)} className="flex min-w-0 flex-1 flex-col items-start px-5 pb-5 pt-3 text-left focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
         <span className="sr-only">Open testimonial from {t.author_name}</span>
 
+        <span className="mb-4 flex w-full min-w-0 items-center gap-3">
+          <PersonAvatar name={t.author_name} src={t.author_avatar} size="md" className="bg-primary-light text-primary" />
+          <span className="min-w-0">
+            <span className="block truncate text-[0.9375rem] font-semibold text-foreground">{t.author_name}</span>
+            {role && <span className="block truncate text-xs text-muted-foreground">{role}</span>}
+          </span>
+        </span>
         {isMedia && (
           <span className="mb-3 flex items-center gap-2.5 rounded-xl bg-muted px-3 py-2.5 text-sm text-foreground">
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
@@ -83,21 +93,28 @@ export function TestimonialCard({ testimonial: t, selected, onSelect, onOpen, on
         )}
 
         {text ? (
-          <span className="quote line-clamp-5 block text-[1.1rem] text-foreground">
+          <span className="quote line-clamp-5 max-w-full text-[1.35rem] leading-[1.3] text-foreground [overflow-wrap:anywhere]">
             &ldquo;{text}&rdquo;
           </span>
         ) : (
           !isMedia && <span className="text-sm italic text-muted-foreground">No written text.</span>
         )}
 
-        <Stars rating={t.rating} className="mt-3" />
-
-        <span className="mt-auto flex items-center gap-3 pt-4">
-          <PersonAvatar name={t.author_name} src={t.author_avatar} size="sm" />
-          <span className="min-w-0">
-            <span className="block truncate text-sm font-semibold text-foreground">{t.author_name}</span>
-            {role && <span className="block truncate text-xs text-muted-foreground">{role}</span>}
-          </span>
+        <span className="mt-auto flex w-full flex-col items-start gap-2.5 pt-4 empty:hidden">
+          <Stars rating={t.rating} size="md" />
+          {!!t.tags?.length && (
+            <span className="flex max-w-full items-center gap-1.5">
+              {t.tags.slice(0, 2).map((tag) => (
+                <span key={tag} className="truncate rounded-md bg-muted px-2 py-1 text-xs font-medium text-muted-foreground">{tag}</span>
+              ))}
+              {t.tags.length > 2 && <span className="shrink-0 text-xs text-muted-foreground">+{t.tags.length - 2}</span>}
+            </span>
+          )}
+          {!t.consent_given && (
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-warning">
+              <ShieldAlert className="h-4 w-4" /> Permission needed
+            </span>
+          )}
         </span>
       </button>
 
@@ -109,18 +126,18 @@ export function TestimonialCard({ testimonial: t, selected, onSelect, onOpen, on
         {canEdit && (
         <div className="flex shrink-0 items-center gap-1">
           {status === "pending" && (
-            <Button size="sm" className="h-8" onClick={() => onStatus(t.id, "approved")}>
-              <Check className="mr-1" /> Approve
+            <Button size="sm" disabled={busy} onClick={() => t.consent_given ? onStatus(t.id, "approved") : onOpen(t.id)}>
+              {t.consent_given ? <><Check /> Approve</> : "Review"}
             </Button>
           )}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" className="h-8 w-8" aria-label={`More actions for ${t.author_name}`}>
+              <Button variant="ghost" size="icon" disabled={busy} className="h-9 w-9" aria-label={`More actions for ${t.author_name}`}>
                 <MoreHorizontal />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-44">
-              {status !== "approved" && (
+              {status !== "approved" && t.consent_given && (
                 <DropdownMenuItem onSelect={() => onStatus(t.id, "approved")}>
                   <Check className="mr-2 h-4 w-4" /> Approve
                 </DropdownMenuItem>

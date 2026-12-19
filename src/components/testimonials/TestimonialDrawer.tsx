@@ -4,6 +4,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   Check,
+  ChevronLeft,
+  ChevronRight,
   DollarSign,
   Loader2,
   Pencil,
@@ -31,6 +33,8 @@ import { useLogSale, useTestimonialSales, useUpdateTestimonial } from "@/hooks/u
 import { parseFormConfig, readFunctionErrorCode } from "@/lib/form-config";
 import { formatCurrency, formatDate, roleLine } from "@/lib/format";
 import { answerEntries, maskName, sourceLabel, type TestimonialRow, type TestimonialStatus } from "@/lib/testimonial";
+import { RecordPermission } from "./RecordPermission";
+import { parseSaleAmount } from "@/lib/testimonial-library";
 import { cn } from "@/lib/utils";
 
 interface Analysis {
@@ -43,6 +47,11 @@ interface Analysis {
 interface TestimonialDrawerProps {
   testimonial: TestimonialRow | null;
   open: boolean;
+  busy: boolean;
+  position: number;
+  total: number;
+  inQueue: boolean;
+  onStep: (direction: -1 | 1) => void;
   onClose: () => void;
   onStatus: (id: string, status: TestimonialStatus) => void;
   onFeature: (id: string, featured: boolean) => void;
@@ -83,23 +92,23 @@ function Section({ title, action, children }: { title: string; action?: ReactNod
 }
 
 /** Everything about one testimonial, in a side panel: play it, approve it, tag it, log sales against it. */
-export function TestimonialDrawer({ testimonial: t, open, onClose, onStatus, onFeature, onEdit, onDelete, canEdit = true, canDelete = true }: TestimonialDrawerProps) {
+export function TestimonialDrawer({ testimonial: t, open, busy, position, total, inQueue, onStep, onClose, onStatus, onFeature, onEdit, onDelete, canEdit = true, canDelete = true }: TestimonialDrawerProps) {
   const queryClient = useQueryClient();
   const updateMutation = useUpdateTestimonial();
   const logSale = useLogSale();
-  const { data: sales } = useTestimonialSales(open && t ? t.id : null);
+  const { data: sales, isError: salesError } = useTestimonialSales(open && t ? t.id : null);
 
   const [tagInput, setTagInput] = useState("");
   const [isDeveloping, setIsDeveloping] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const [analysis, setAnalysis] = useState<Analysis | null>(null);
+  const [result, setResult] = useState<{ id: string; text: string; analysis: Analysis } | null>(null);
   const [saleAmount, setSaleAmount] = useState("");
   const [saleNote, setSaleNote] = useState("");
   const [showSaleForm, setShowSaleForm] = useState(false);
 
   const testimonialId = t?.id ?? null;
   useEffect(() => {
-    setAnalysis(null);
+    setResult(null);
     setTagInput("");
     setSaleAmount("");
     setSaleNote("");
@@ -121,6 +130,7 @@ export function TestimonialDrawer({ testimonial: t, open, onClose, onStatus, onF
 
   const status = t.status ?? "pending";
   const text = (t.content ?? "").trim();
+  const analysis = result?.id === t.id && result.text === text ? result.analysis : null;
   const role = roleLine(t.author_title, t.author_company);
   const tags = t.tags ?? [];
   const answers = answerEntries(t.custom_fields, formQuestions);
@@ -138,8 +148,10 @@ export function TestimonialDrawer({ testimonial: t, open, onClose, onStatus, onF
     event.preventDefault();
     const tag = tagInput.trim().toLowerCase().slice(0, 30);
     if (!tag) return;
+    if (tags.length >= 12) return toast.error("Remove a tag before adding another.");
+    if (tags.includes(tag)) return toast.info("That tag is already attached.");
     setTagInput("");
-    if (!tags.includes(tag)) saveTags([...tags, tag].slice(0, 12));
+    saveTags([...tags, tag]);
   };
 
   const develop = async () => {
@@ -162,12 +174,12 @@ export function TestimonialDrawer({ testimonial: t, open, onClose, onStatus, onF
     setIsAnalyzing(true);
     try {
       const { data, error } = await supabase.functions.invoke("analyze-testimonial", {
-        body: { content: text, name: t.author_name, company: t.author_company ?? "", rating: t.rating ?? 0 },
+        body: { content: text, name: publicName, company: t.display_preference === "full" ? t.author_company ?? "" : "", rating: t.rating ?? 0 },
       });
       if (error) throw error;
       const failure = (data as { error?: string } | null)?.error;
       if (failure) throw new Error(failure);
-      setAnalysis(data as Analysis);
+      setResult({ id: t.id, text, analysis: data as Analysis });
     } catch (err) {
       toast.error(await aiFailureMessage(err));
     } finally {
@@ -177,8 +189,8 @@ export function TestimonialDrawer({ testimonial: t, open, onClose, onStatus, onF
 
   const submitSale = (event: FormEvent) => {
     event.preventDefault();
-    const amount = Number.parseFloat(saleAmount.replace(/[$,\s]/g, ""));
-    if (!Number.isFinite(amount) || amount <= 0) {
+    const amount = parseSaleAmount(saleAmount);
+    if (amount === null) {
       toast.error("Enter the sale amount as a number, like 2500.");
       return;
     }
@@ -198,27 +210,45 @@ export function TestimonialDrawer({ testimonial: t, open, onClose, onStatus, onF
 
   return (
     <Sheet open={open} onOpenChange={(next) => !next && onClose()}>
-      <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 sm:max-w-2xl">
-        <div className="flex items-start gap-4 px-6 pb-5 pt-6 pr-14">
+      <SheetContent side="right" className="flex h-[100dvh] w-full flex-col gap-0 bg-card p-0 sm:max-w-2xl [&>button]:right-3 [&>button]:top-2.5 [&>button]:p-2">
+        <div className="flex min-h-14 shrink-0 items-center justify-between border-b border-border-subtle bg-background px-4 pr-14">
+          {position > 0 ? (
+            <>
+              <div className="flex items-center gap-1.5 text-sm font-medium">
+                <Button variant="ghost" size="icon" className="h-9 w-9" aria-label="Previous testimonial" onClick={() => onStep(-1)} disabled={busy || position === 1}><ChevronLeft /></Button>
+                <span className="tabular-nums" aria-live="polite">{position} of {total}</span>
+                <Button variant="ghost" size="icon" className="h-9 w-9" aria-label="Next testimonial" onClick={() => onStep(1)} disabled={busy || position === total}><ChevronRight /></Button>
+              </div>
+              <span className="hidden pr-2 text-sm text-muted-foreground sm:inline">{inQueue ? "Review queue" : "Testimonials"}</span>
+            </>
+          ) : <span className="text-sm font-medium">Testimonial</span>}
+        </div>
+        <div key={t.id} className="min-h-0 flex-1 overflow-y-auto [overflow-wrap:anywhere] scrollbar-thin">
+        <div className="flex items-start gap-4 px-5 py-5 sm:px-6">
           <PersonAvatar name={t.author_name} src={t.author_avatar} size="lg" />
           <div className="min-w-0 flex-1">
             <SheetTitle className="display truncate text-[1.75rem] font-normal leading-tight">{t.author_name}</SheetTitle>
-            <SheetDescription className="truncate text-sm text-muted-foreground">
+            <SheetDescription className="text-sm text-muted-foreground">
               {[role, formatDate(t.created_at), sourceLabel(t.source)].filter(Boolean).join(" · ")}
             </SheetDescription>
             <div className="mt-2 flex flex-wrap items-center gap-3">
               <StatusBadge status={status} />
               <Stars rating={t.rating} />
-              {t.is_featured && (
+              {t.is_featured && !canEdit && (
                 <span className="inline-flex items-center gap-1 text-xs font-medium text-gold-deep">
                   <Star className="h-3.5 w-3.5 fill-gold text-gold" /> Featured
                 </span>
               )}
             </div>
           </div>
+          {canEdit && (
+            <Button variant="ghost" size="icon" className="shrink-0" aria-label={t.is_featured ? "Remove from featured" : "Mark as featured"}
+              onClick={() => onFeature(t.id, !t.is_featured)} aria-pressed={!!t.is_featured}>
+              <Star className={cn(t.is_featured && "fill-gold text-gold")} />
+            </Button>
+          )}
         </div>
 
-        <div className="flex-1 overflow-y-auto scrollbar-thin">
           {(t.type === "video" || t.type === "audio") && (
             <div className="px-6 pb-5">
               {t.type === "video" && t.video_url ? (
@@ -256,7 +286,7 @@ export function TestimonialDrawer({ testimonial: t, open, onClose, onStatus, onF
             }
           >
             {text ? (
-              <p className="quote whitespace-pre-wrap text-[1.3rem] text-foreground">&ldquo;{text}&rdquo;</p>
+              <p className="quote whitespace-pre-wrap rounded-xl bg-background p-5 text-[1.4rem] text-foreground">&ldquo;{text}&rdquo;</p>
             ) : (
               <p className="text-sm italic text-muted-foreground">No written text.</p>
             )}
@@ -282,7 +312,7 @@ export function TestimonialDrawer({ testimonial: t, open, onClose, onStatus, onF
                 </p>
                 <p className="mt-0.5 text-muted-foreground">
                   {t.consent_given
-                    ? `Agreed ${t.consent_timestamp ? formatDate(t.consent_timestamp) : ""}. Shown publicly as ${publicName}.`
+                    ? `Recorded${t.consent_timestamp ? " " + formatDate(t.consent_timestamp) : ""}. Shown publicly as ${publicName}.`
                     : "Ask this person before you use their words in marketing."}
                 </p>
                 {t.consent_given && t.consent_text && (
@@ -293,13 +323,14 @@ export function TestimonialDrawer({ testimonial: t, open, onClose, onStatus, onF
                 )}
               </div>
             </div>
+            {!t.consent_given && canEdit && <RecordPermission testimonial={t} />}
             <p className="mt-2 text-xs text-muted-foreground">
-              Name display: {DISPLAY_LABELS[t.display_preference] ?? DISPLAY_LABELS.full}
+              {DISPLAY_LABELS[t.display_preference] ?? DISPLAY_LABELS.full}
               {t.author_email ? ` · ${t.author_email}` : ""}
             </p>
           </Section>
 
-          {(text || t.developed_content) && (
+          {t.consent_given && (t.developed_content || (canEdit && text)) && (
             <Section
               title="Polished version"
               action={
@@ -338,7 +369,7 @@ export function TestimonialDrawer({ testimonial: t, open, onClose, onStatus, onF
                     </div>
                   )}
                   <p className="text-xs text-muted-foreground">
-                    AI tidied the wording and added nothing new. Send it to {t.author_name.split(" ")[0]} to approve before you publish it under their name.
+                    Check this draft against the original. Send it to {t.author_name.split(" ")[0]} to approve before you publish it under their name.
                   </p>
                 </div>
               ) : (
@@ -349,7 +380,7 @@ export function TestimonialDrawer({ testimonial: t, open, onClose, onStatus, onF
             </Section>
           )}
 
-          {text && (
+          {canEdit && t.consent_given && text && (
             <Section
               title="Best lines"
               action={
@@ -433,6 +464,7 @@ export function TestimonialDrawer({ testimonial: t, open, onClose, onStatus, onF
               </form>
             )}
 
+            {salesError && <p role="alert" className="mt-2 text-sm text-destructive">The sale history didn’t load. Reopen this testimonial to retry.</p>}
             {(sales ?? []).length > 0 && (
               <ul className="mt-3 divide-y divide-border-subtle text-sm">
                 {sales!.map((sale) => {
@@ -460,6 +492,7 @@ export function TestimonialDrawer({ testimonial: t, open, onClose, onStatus, onF
                   <button
                     type="button"
                     onClick={() => saveTags(tags.filter((x) => x !== tag))}
+                    disabled={updateMutation.isPending}
                     aria-label={`Remove tag ${tag}`}
                     className="rounded-full p-0.5 text-muted-foreground hover:bg-border hover:text-foreground"
                   >
@@ -473,49 +506,46 @@ export function TestimonialDrawer({ testimonial: t, open, onClose, onStatus, onF
               <form onSubmit={addTag} className="flex items-center gap-1.5">
                 <Label htmlFor="tag-input" className="sr-only">Add a tag</Label>
                 <Input id="tag-input" value={tagInput} onChange={(e) => setTagInput(e.target.value)} placeholder="Add a tag" maxLength={30} className="h-8 w-32 text-sm md:text-sm" />
-                <Button type="submit" variant="outline" size="sm" className="h-8" disabled={!tagInput.trim()}>
+                <Button type="submit" variant="outline" size="sm" className="h-8" disabled={!tagInput.trim() || updateMutation.isPending}>
                   Add
                 </Button>
               </form>
               )}
             </div>
           </Section>
+          {canDelete && (
+            <div className="border-t border-border-subtle p-4">
+              <Button variant="ghost" size="sm" className="text-destructive hover:bg-destructive-light hover:text-destructive" onClick={() => onDelete(t.id)} disabled={busy}>
+                <Trash2 /> Delete testimonial
+              </Button>
+            </div>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 border-t border-border bg-card px-6 py-4">
-          {canEdit && status !== "approved" && (
-            <Button onClick={() => onStatus(t.id, "approved")}>
-              <Check className="mr-1.5" /> Approve
+        {canEdit && <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border bg-card px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6">
+          {status !== "approved" && (
+            <Button className="flex-1 px-3 sm:flex-none" disabled={busy || !t.consent_given} onClick={() => onStatus(t.id, "approved")}>
+              <Check /> {inQueue && total > 1 ? "Approve & next" : "Approve"}
             </Button>
           )}
-          {canEdit && status === "pending" && (
-            <Button variant="outline" onClick={() => onStatus(t.id, "rejected")}>
-              <X className="mr-1.5" /> Reject
+          {status === "pending" ? (
+            <Button variant="outline" className="px-3" disabled={busy} onClick={() => onStatus(t.id, "rejected")}>
+              <X /> Reject
+            </Button>
+          ) : (
+            <Button variant="outline" className="px-3" disabled={busy} onClick={() => onStatus(t.id, "pending")}>
+              <RotateCcw /> Move to review
             </Button>
           )}
-          {canEdit && status !== "pending" && (
-            <Button variant="outline" onClick={() => onStatus(t.id, "pending")}>
-              <RotateCcw className="mr-1.5" /> Move to review
-            </Button>
-          )}
-          {canEdit && (
-            <Button variant="outline" onClick={() => onFeature(t.id, !t.is_featured)} aria-pressed={!!t.is_featured}>
-              <Star className={cn("mr-1.5", t.is_featured && "fill-gold text-gold")} /> {t.is_featured ? "Featured" : "Feature"}
-            </Button>
-          )}
-          {text && (
-            <Button asChild variant="outline">
+          {text && status === "approved" && t.consent_given && (
+            <Button asChild className="px-3">
               <Link to={`/dashboard/content?testimonial=${t.id}`}>
-                <PenLine className="mr-1.5" /> Make content
+                <PenLine /> Make content
               </Link>
             </Button>
           )}
-          {canDelete && (
-            <Button variant="ghost" className="ml-auto text-destructive hover:bg-destructive-light hover:text-destructive" onClick={() => onDelete(t.id)}>
-              <Trash2 className="mr-1.5" /> Delete
-            </Button>
-          )}
-        </div>
+          {!t.consent_given && <p className="w-full text-xs text-warning">Record permission before approving.</p>}
+        </div>}
       </SheetContent>
     </Sheet>
   );

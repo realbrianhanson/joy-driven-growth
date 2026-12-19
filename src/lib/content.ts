@@ -16,7 +16,7 @@ export const CONTENT_FORMATS: ContentFormat[] = [
   { id: "twitter", title: "X thread", description: "Four to six short posts", dbType: "twitter_thread" },
   { id: "email", title: "Email proof", description: "A short section for sales emails", dbType: "email_snippet" },
   { id: "casestudy", title: "Case study", description: "Challenge, solution, results", dbType: "case_study" },
-  { id: "quote", title: "Quote graphic", description: "A square image to download", dbType: "quote_graphic" },
+  { id: "quote", title: "Quote graphic", description: "Square, portrait or story image", dbType: "quote_graphic" },
 ];
 
 /** Labels for saved rows, including formats that older versions of the app could save. */

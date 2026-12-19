@@ -3,6 +3,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useWorkspace } from "./use-workspace";
 import type { Database } from "@/integrations/supabase/types";
 import type { ImportRow, TestimonialRow, TestimonialStatus } from "@/lib/testimonial";
+import type { DisplayPreference } from "@/lib/consent";
 import { requireChanged } from "@/lib/writes";
 
 type TestimonialInsert = Database["public"]["Tables"]["testimonials"]["Insert"];
@@ -17,20 +18,29 @@ export const TESTIMONIAL_PAGE_LIMIT = 1000;
  * waits on the network.
  */
 export const useTestimonials = () => {
-  const { workspaceOwnerId } = useWorkspace();
+  const { workspaceOwnerId, isLoading } = useWorkspace();
 
   return useQuery({
     queryKey: ["testimonials", workspaceOwnerId, "list"],
-    enabled: !!workspaceOwnerId,
-    queryFn: async (): Promise<TestimonialRow[]> => {
-      const { data, error } = await supabase
-        .from("testimonials")
-        .select("*")
-        .eq("user_id", workspaceOwnerId!)
-        .order("created_at", { ascending: false })
-        .limit(TESTIMONIAL_PAGE_LIMIT);
-      if (error) throw error;
-      return data ?? [];
+    enabled: !!workspaceOwnerId && !isLoading,
+    queryFn: async ({ signal }): Promise<TestimonialRow[]> => {
+      // Continue past the API's 1,000-row cap so exports, search and old links still work.
+      const rows = new Map<string, TestimonialRow>();
+      for (let offset = 0; ; offset += TESTIMONIAL_PAGE_LIMIT) {
+        const { data, error } = await supabase
+          .from("testimonials")
+          .select("*")
+          .eq("user_id", workspaceOwnerId!)
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: false })
+          .range(offset, offset + TESTIMONIAL_PAGE_LIMIT - 1)
+          .abortSignal(signal);
+        if (error) throw error;
+        const previous = rows.size;
+        for (const row of data ?? []) rows.set(row.id, row);
+        if (!data || data.length < TESTIMONIAL_PAGE_LIMIT || previous === rows.size) break;
+      }
+      return Array.from(rows.values());
     },
   });
 };
@@ -38,8 +48,9 @@ export const useTestimonials = () => {
 function useInvalidateTestimonials() {
   const queryClient = useQueryClient();
   return () => {
-    void queryClient.invalidateQueries({ queryKey: ["testimonials"] });
     void queryClient.invalidateQueries({ queryKey: ["dashboard-stats"] });
+    // Keep queue controls disabled until the next review reflects the write.
+    return queryClient.invalidateQueries({ queryKey: ["testimonials"] });
   };
 }
 
@@ -55,22 +66,36 @@ export const useUpdateTestimonial = () => {
   });
 };
 
+/** Keep PostgREST id lists within URL limits and report the actual number updated. */
+async function runBatches(ids: string[], run: (batch: string[]) => Promise<number>) {
+  let changed = 0;
+  for (let start = 0; start < ids.length; start += 75) {
+    try {
+      changed += await run(ids.slice(start, start + 75));
+    } catch (error) {
+      if (!changed) throw error;
+      break;
+    }
+  }
+  return requireChanged(changed) ?? 0;
+}
+
 /** Approve, reject or move back to review. Works on one testimonial or many. */
 export const useSetTestimonialStatus = () => {
   const invalidate = useInvalidateTestimonials();
   return useMutation({
     mutationFn: async ({ ids, status }: { ids: string[]; status: TestimonialStatus }) => {
       if (ids.length === 0) return 0;
-      const { error, count } = await supabase
-        .from("testimonials")
-        .update(
-          { status, approved_at: status === "approved" ? new Date().toISOString() : null },
-          { count: "exact" },
-        )
-        .in("id", ids);
-      if (error) throw error;
-      // A view-only team member's change is refused without an error.
-      return requireChanged(count) ?? ids.length;
+      const approvedAt = status === "approved" ? new Date().toISOString() : null;
+      return runBatches(ids, async (batch) => {
+        const request = supabase.from("testimonials")
+          .update({ status, approved_at: approvedAt }, { count: "exact" })
+          .in("id", batch);
+        if (status === "approved") request.eq("consent_given", true);
+        const { error, count } = await request;
+        if (error) throw error;
+        return count ?? 0;
+      });
     },
     onSuccess: invalidate,
   });
@@ -81,12 +106,13 @@ export const useDeleteTestimonials = () => {
   return useMutation({
     mutationFn: async (ids: string[]) => {
       if (ids.length === 0) return 0;
-      const { error, count } = await supabase.from("testimonials").delete({ count: "exact" }).in("id", ids);
-      if (error) throw error;
-      // Only the account owner may delete. Anyone else changes zero rows.
-      return requireChanged(count) ?? ids.length;
+      return runBatches(ids, async (batch) => {
+        const { error, count } = await supabase.from("testimonials").delete({ count: "exact" }).in("id", batch);
+        if (error) throw error;
+        return count ?? 0;
+      });
     },
-    onSuccess: invalidate,
+    onSuccess: () => { void invalidate(); },
   });
 };
 
@@ -100,9 +126,10 @@ export interface ManualTestimonial {
   type?: "text" | "video" | "audio";
   video_url?: string | null;
   audio_url?: string | null;
+  display_preference?: DisplayPreference;
 }
 
-const OWNER_CONSENT_TEXT = "Permission to publish confirmed by the account owner when this testimonial was added.";
+const OWNER_CONSENT_TEXT = "Permission to publish confirmed by the person who added this testimonial.";
 
 /** Add a testimonial the owner already has. It is saved as approved, with the owner's confirmation of permission. */
 export const useAddTestimonial = () => {
@@ -124,6 +151,7 @@ export const useAddTestimonial = () => {
         video_url: input.video_url ?? null,
         audio_url: input.audio_url ?? null,
         source: "manual",
+        display_preference: input.display_preference ?? "full",
         status: "approved",
         approved_at: now,
         consent_given: true,

@@ -3,8 +3,9 @@ import { useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import type { PublicTestimonial } from "@/components/shared/QuoteCard";
-import { normalizeWidgetLayout, useWidgetTheme, WidgetRenderer } from "@/components/shared/WidgetRenderer";
-import { PUBLIC_APP_URL } from "@/lib/config";
+import { normalizeWidgetLayout } from "@/components/shared/WidgetRenderer";
+import { WidgetDisplay } from "@/components/shared/WidgetDisplay";
+import { PublicNotice } from "@/components/shared/PublicNotice";
 
 interface WidgetData {
   id: string;
@@ -24,20 +25,21 @@ interface WidgetData {
  */
 export default function EmbedWidget() {
   const { id } = useParams<{ id: string }>();
-  const counted = useRef(false);
+  const counted = useRef<string>();
+  const content = useRef<HTMLDivElement>(null);
+  const embedded = window.parent !== window;
 
-  const { data: widget, isLoading } = useQuery({
+  const { data: widget, isLoading, error } = useQuery({
     queryKey: ["embed-widget", id],
     enabled: !!id,
-    staleTime: 5 * 60_000,
+    staleTime: 0,
+    gcTime: 0,
     queryFn: async () => {
       const { data, error } = await supabase.rpc("get_widget_public", { p_widget_id: id! });
       if (error) throw error;
       return data as unknown as WidgetData | null;
     },
   });
-
-  const theme = useWidgetTheme(widget?.theme);
 
   // Blend into the host page: no background, and a colour scheme that matches the widget theme.
   useEffect(() => {
@@ -53,40 +55,44 @@ export default function EmbedWidget() {
     };
   }, [widget?.theme]);
 
-  // Tell the host page how tall we are so the iframe never shows a scrollbar.
+  // Measure the content, not the document (which is never shorter than the iframe).
+  // A hidden or empty widget must give all the space back to the host page.
   useEffect(() => {
-    const send = () => window.parent?.postMessage({ hcHeight: Math.ceil(document.documentElement.scrollHeight) }, "*");
+    const element = content.current;
+    if (!embedded || !element) return;
+    const send = () => window.parent.postMessage({ hcHeight: Math.ceil(element.getBoundingClientRect().height) }, "*");
     send();
     const observer = new ResizeObserver(send);
-    observer.observe(document.body);
+    observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [embedded]);
 
-  const hasTestimonials = !!widget && widget.testimonials.length > 0;
+  const hasTestimonials = !!widget?.testimonials?.length;
 
   useEffect(() => {
-    if (!hasTestimonials || !id || counted.current) return;
-    counted.current = true;
-    void supabase.rpc("increment_widget_impressions", { p_widget_id: id });
+    if (!hasTestimonials || !id || counted.current === id) return;
+    counted.current = id;
+    // Supabase RPCs are lazy thenables. Consume them even for best-effort analytics.
+    void Promise.resolve(supabase.rpc("increment_widget_impressions", { p_widget_id: id })).catch(() => undefined);
   }, [hasTestimonials, id]);
 
-  if (isLoading || !hasTestimonials || !widget) return <div aria-hidden="true" />;
+  if (!embedded && !isLoading && !hasTestimonials) {
+    return <PublicNotice title={error ? "This widget could not load" : "This widget is unavailable"}
+      message={error ? "Check your connection and reload this page." : "The widget is hidden or has no approved testimonials to show."} />;
+  }
 
   return (
-    <div className="p-1">
-      <WidgetRenderer
-        layout={normalizeWidgetLayout(widget.type)}
-        testimonials={widget.testimonials}
-        theme={widget.theme}
-        showRating={widget.show_rating !== false}
-        showDate={widget.show_date === true}
-        autoRotate={widget.auto_rotate !== false}
-      />
-      <p className="mt-3 text-center text-[11px]" style={{ color: theme.muted }}>
-        <a href={PUBLIC_APP_URL || "/"} target="_blank" rel="noopener" style={{ color: "inherit" }}>
-          Collected with Happy Client
-        </a>
-      </p>
+    <div ref={content}>
+      {hasTestimonials && widget && (
+        <WidgetDisplay
+          layout={normalizeWidgetLayout(widget.type)}
+          testimonials={widget.testimonials}
+          theme={widget.theme}
+          showRating={widget.show_rating !== false}
+          showDate={widget.show_date === true}
+          autoRotate={widget.auto_rotate !== false}
+        />
+      )}
     </div>
   );
 }

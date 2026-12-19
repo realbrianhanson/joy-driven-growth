@@ -50,42 +50,40 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   };
 
   useEffect(() => {
-    // Set up auth state listener FIRST
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (event, currentSession) => {
-        setSession(currentSession);
-        setUser(currentSession?.user ?? null);
-
-        if (currentSession?.user) {
-          // Use setTimeout to avoid potential deadlock with Supabase client
-          setTimeout(async () => {
-            const profileData = await fetchProfile(currentSession.user.id);
-            setProfile(profileData);
-            setIsLoading(false);
-          }, 0);
-        } else {
-          setProfile(null);
-          setIsLoading(false);
-        }
-      }
-    );
-
-    // THEN get initial session
-    supabase.auth.getSession().then(({ data: { session: initialSession } }) => {
-      setSession(initialSession);
-      setUser(initialSession?.user ?? null);
-
-      if (initialSession?.user) {
-        fetchProfile(initialSession.user.id).then((profileData) => {
-          setProfile(profileData);
-          setIsLoading(false);
-        });
-      } else {
+    // Supabase emits INITIAL_SESSION as well as later changes. Only fetch the
+    // active profile, and ignore a late result from a previous account.
+    let generation = 0;
+    let lastId: string | undefined;
+    let pending: ReturnType<typeof setTimeout>;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, currentSession) => {
+      const id = currentSession?.user.id;
+      setSession(currentSession);
+      setUser(currentSession?.user ?? null);
+      if (id && lastId === id && event === "TOKEN_REFRESHED") return;
+      const revision = ++generation;
+      clearTimeout(pending);
+      if (!id || lastId !== id) setProfile(null);
+      lastId = id;
+      if (!id) {
         setIsLoading(false);
+        return;
       }
+      pending = setTimeout(async () => {
+        try {
+          const nextProfile = await fetchProfile(id);
+          if (generation === revision) setProfile(nextProfile);
+        } catch {
+          if (generation === revision) setProfile(null);
+        } finally {
+          if (generation === revision) setIsLoading(false);
+        }
+      }, 0);
     });
-
-    return () => subscription.unsubscribe();
+    return () => {
+      generation++;
+      clearTimeout(pending);
+      subscription.unsubscribe();
+    };
   }, []);
 
   const signUp = async (email: string, password: string, fullName?: string) => {
@@ -143,7 +141,9 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     const { error } = await supabase
       .from("profiles")
       .update(updates)
-      .eq("user_id", user.id);
+      .eq("user_id", user.id)
+      .select("id")
+      .single();
 
     if (!error) {
       setProfile((prev) => prev ? { ...prev, ...updates } : null);

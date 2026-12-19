@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { pickRecorderMimeType, type MediaKind } from "@/lib/media";
+import { MAX_MEDIA_BYTES, pickRecorderMimeType, type MediaKind } from "@/lib/media";
 
 export type RecorderStatus =
   | "idle"
@@ -41,9 +41,9 @@ export function useMediaRecorder({ kind, maxDuration = 120, onComplete }: Option
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const permissionAttempt = useRef(0);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const startedAtRef = useRef(0);
   const urlRef = useRef<string | null>(null);
@@ -66,18 +66,21 @@ export function useMediaRecorder({ kind, maxDuration = 120, onComplete }: Option
     urlRef.current = null;
   };
 
-  useEffect(
-    () => () => {
-      clearTimer();
-      if (recorderRef.current && recorderRef.current.state !== "inactive") {
-        recorderRef.current.onstop = null;
-        recorderRef.current.stop();
-      }
-      streamRef.current?.getTracks().forEach((track) => track.stop());
-      releaseUrl();
-    },
-    [],
-  );
+  const discard = useCallback(() => {
+    permissionAttempt.current++;
+    clearTimer();
+    const recorder = recorderRef.current;
+    if (recorder) {
+      recorder.onstop = recorder.ondataavailable = recorder.onerror = null;
+      if (recorder.state !== "inactive") recorder.stop();
+      recorderRef.current = null;
+    }
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    releaseUrl();
+  }, []);
+
+  useEffect(() => discard, [discard]);
 
   const enable = useCallback(async (): Promise<boolean> => {
     if (!canRecordInBrowser()) {
@@ -85,6 +88,7 @@ export function useMediaRecorder({ kind, maxDuration = 120, onComplete }: Option
       setError("This browser cannot record here. Upload a file instead.");
       return false;
     }
+    const attempt = ++permissionAttempt.current;
     setStatus("requesting");
     setError(null);
     try {
@@ -92,11 +96,17 @@ export function useMediaRecorder({ kind, maxDuration = 120, onComplete }: Option
         audio: true,
         video: kind === "video" ? { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } } : false,
       });
+      // Permission may arrive after navigating away or choosing a file instead.
+      if (permissionAttempt.current !== attempt) {
+        media.getTracks().forEach((track) => track.stop());
+        return false;
+      }
       streamRef.current = media;
       setStream(media);
       setStatus("ready");
       return true;
     } catch (err) {
+      if (permissionAttempt.current !== attempt) return false;
       const name = err instanceof Error ? err.name : "";
       const device = kind === "video" ? "camera and microphone" : "microphone";
       if (name === "NotAllowedError" || name === "SecurityError") {
@@ -132,13 +142,16 @@ export function useMediaRecorder({ kind, maxDuration = 120, onComplete }: Option
       const mimeType = pickRecorderMimeType(kind, (type) => MediaRecorder.isTypeSupported(type));
       const recorder = new MediaRecorder(media, mimeType ? { mimeType } : undefined);
       recorderRef.current = recorder;
-      chunksRef.current = [];
-
+      const chunks: Blob[] = [];
+      let bytes = 0;
       recorder.ondataavailable = (event) => {
-        if (event.data.size > 0) chunksRef.current.push(event.data);
+        bytes += event.data.size;
+        if (bytes > MAX_MEDIA_BYTES) stop();
+        else if (event.data.size > 0) chunks.push(event.data);
       };
 
       recorder.onerror = () => {
+        recorder.onstop = null;
         clearTimer();
         releaseStream();
         setStatus("error");
@@ -148,9 +161,14 @@ export function useMediaRecorder({ kind, maxDuration = 120, onComplete }: Option
       recorder.onstop = () => {
         clearTimer();
         const type = recorder.mimeType || mimeType || (kind === "video" ? "video/mp4" : "audio/mp4");
-        const recorded = new Blob(chunksRef.current, { type });
-        chunksRef.current = [];
+        const recorded = new Blob(chunks, { type });
+        recorderRef.current = null;
         releaseStream();
+        if (bytes > MAX_MEDIA_BYTES) {
+          setStatus("error");
+          setError("The recording exceeded 100 MB. Try a shorter one.");
+          return;
+        }
         if (recorded.size === 0) {
           setStatus("error");
           setError("Nothing was recorded. Try again, or upload a file instead.");
@@ -183,21 +201,14 @@ export function useMediaRecorder({ kind, maxDuration = 120, onComplete }: Option
 
   /** Throw away the recording and go back to the start. */
   const reset = useCallback(() => {
-    clearTimer();
-    if (recorderRef.current && recorderRef.current.state !== "inactive") {
-      recorderRef.current.onstop = null;
-      recorderRef.current.stop();
-    }
-    recorderRef.current = null;
-    chunksRef.current = [];
-    releaseStream();
-    releaseUrl();
+    discard();
+    setStream(null);
     setBlob(null);
     setUrl(null);
     setSeconds(0);
     setError(null);
     setStatus("idle");
-  }, [releaseStream]);
+  }, [discard]);
 
   return { status, seconds, stream, blob, url, error, enable, start, stop, reset };
 }

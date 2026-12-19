@@ -8,7 +8,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Stars } from "@/components/shared/Stars";
-import { downloadTextFile, parseTestimonialCsv } from "@/lib/testimonial";
+import { downloadTextFile, parseTestimonialCsv, type TestimonialRow } from "@/lib/testimonial";
+import { uniqueImports } from "@/lib/testimonial-library";
 import { pluralize } from "@/lib/format";
 
 // Placeholder rows only. A sample file must never contain a quote someone could publish by mistake.
@@ -19,12 +20,13 @@ const SAMPLE_CSV = [
 ].join("\n");
 
 interface ImportDialogProps {
+  existing: TestimonialRow[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
 
 /** Bring in testimonials from a spreadsheet. Paste the rows or choose a CSV file. */
-export function ImportDialog({ open, onOpenChange }: ImportDialogProps) {
+export function ImportDialog({ open, onOpenChange, existing }: ImportDialogProps) {
   const importMutation = useImportTestimonials();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [text, setText] = useState("");
@@ -38,16 +40,26 @@ export function ImportDialog({ open, onOpenChange }: ImportDialogProps) {
   }, [open]);
 
   const result = useMemo(() => (text.trim() ? parseTestimonialCsv(text) : null), [text]);
-  const rows = result?.rows ?? [];
+  const rows = useMemo(() => result ? uniqueImports(result.rows, existing) : [], [result, existing]);
+  const duplicateCount = (result?.rows.length ?? 0) - rows.length;
+  const replaceCsv = (value: string) => {
+    setHasPermission(false);
+    setText(value);
+  };
   const canImport = rows.length > 0 && hasPermission && !importMutation.isPending;
 
   const handleFile = async (file: File | undefined) => {
     if (!file) return;
+    replaceCsv("");
     if (file.size > 2 * 1024 * 1024) {
       toast.error("That file is larger than 2 MB. Split it and import it in parts.");
       return;
     }
-    setText(await file.text());
+    try {
+      replaceCsv(await file.text());
+    } catch {
+      toast.error("Could not read that file. Try a CSV file or paste your rows.");
+    }
   };
 
   const handleImport = () => {
@@ -63,7 +75,7 @@ export function ImportDialog({ open, onOpenChange }: ImportDialogProps) {
 
   return (
     <Dialog open={open} onOpenChange={(next) => !importMutation.isPending && onOpenChange(next)}>
-      <DialogContent className="max-h-[92vh] max-w-2xl overflow-y-auto">
+      <DialogContent className="max-h-[92dvh] w-[calc(100%-1.5rem)] max-w-2xl overflow-y-auto rounded-2xl sm:rounded-2xl [&>*]:min-w-0">
         <DialogHeader>
           <DialogTitle className="display text-[1.75rem] font-normal">Import testimonials</DialogTitle>
           <DialogDescription>
@@ -90,7 +102,7 @@ export function ImportDialog({ open, onOpenChange }: ImportDialogProps) {
               className="mt-1.5 resize-y font-mono text-sm md:text-[0.8125rem]"
               rows={6}
               value={text}
-              onChange={(e) => setText(e.target.value)}
+              onChange={(e) => replaceCsv(e.target.value)}
               placeholder={SAMPLE_CSV}
               spellCheck={false}
             />
@@ -99,6 +111,12 @@ export function ImportDialog({ open, onOpenChange }: ImportDialogProps) {
           {result?.error && (
             <p role="alert" className="rounded-lg border border-destructive/25 bg-destructive-light px-3.5 py-2.5 text-sm text-destructive">
               {result.error}
+            </p>
+          )}
+
+          {duplicateCount > 0 && (
+            <p role="status" className="rounded-lg bg-muted px-3.5 py-2.5 text-sm">
+              Skipping {pluralize(duplicateCount, "duplicate")} with the same client name and words in this file or your library.
             </p>
           )}
 
@@ -129,7 +147,7 @@ export function ImportDialog({ open, onOpenChange }: ImportDialogProps) {
               <label className="mt-4 flex cursor-pointer items-start gap-3 rounded-xl border border-border px-4 py-3">
                 <Checkbox checked={hasPermission} onCheckedChange={(checked) => setHasPermission(checked === true)} className="mt-0.5" />
                 <span className="text-sm text-foreground">
-                  These are real testimonials from real clients, and I have permission to publish them.
+                  I have permission from each client to publish their words with their full name and any job or company details provided.
                 </span>
               </label>
             </div>

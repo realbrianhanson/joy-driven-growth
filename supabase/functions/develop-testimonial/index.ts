@@ -1,6 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { aiErrorBody, chatCompletion, cleanText, parseJsonObject } from "../_shared/ai.ts";
-import { isVerbatim } from "../_shared/content.ts";
+import { isVerbatim, maskName } from "../_shared/content.ts";
 import { json, preflight } from "../_shared/http.ts";
 
 const SYSTEM_PROMPT = `You are a careful editor. A real customer gave raw answers on a form. You turn them into a clean testimonial draft that the business owner reviews before any use.
@@ -71,8 +71,9 @@ Deno.serve(async (req) => {
 
   const { data: t, error: loadError } = await admin
     .from("testimonials")
-    .select("id, user_id, content, rating, author_name, author_company, custom_fields")
+    .select("id, user_id, content, rating, author_name, author_company, custom_fields, display_preference")
     .eq("id", testimonialId)
+    .eq("consent_given", true)
     .maybeSingle();
   if (loadError || !t) return json({ error: "testimonial_not_found" }, 404);
 
@@ -83,6 +84,7 @@ Deno.serve(async (req) => {
       .select("id")
       .eq("owner_user_id", t.user_id)
       .eq("member_user_id", callerId)
+      .eq("role", "admin")
       .maybeSingle();
     if (!membership) return json({ error: "forbidden" }, 403);
   }
@@ -104,7 +106,7 @@ Deno.serve(async (req) => {
   });
   if (allowed === false) return json({ error: "rate_limited" }, 429);
 
-  const who = [t.author_name ?? "A customer", t.author_company].filter(Boolean).join(", ");
+  const who = [maskName(t.author_name, t.display_preference), t.display_preference === "full" ? t.author_company : null].filter(Boolean).join(", ");
   const userPrompt = `Customer: ${who}${t.rating ? `\nRating: ${t.rating} out of 5` : ""}
 
 What the customer wrote:
@@ -144,7 +146,10 @@ ${answers || "(none)"}`;
       developed_one_liner: developed.one_liner,
       developed_at: now,
     })
-    .eq("id", testimonialId);
+    .eq("id", testimonialId)
+    .eq("consent_given", true)
+    .select("id")
+    .single();
   if (updateError) {
     console.error("develop-testimonial update error:", updateError);
     return json({ error: "update_failed" }, 500);

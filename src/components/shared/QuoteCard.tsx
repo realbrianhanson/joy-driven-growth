@@ -1,9 +1,10 @@
-import type { CSSProperties } from "react";
-import { Star } from "lucide-react";
+import { useState, type CSSProperties } from "react";
+import { ChevronDown, Quote, Star, UserRound } from "lucide-react";
 import { initials, roleLine } from "@/lib/format";
+import { maskName } from "@/lib/testimonial";
 import { cn } from "@/lib/utils";
 
-/** A testimonial as the public RPCs return it: already approved, name already masked. */
+/** Already approved, with the customer's name preference applied by the public RPC. */
 export interface PublicTestimonial {
   id: string;
   author_name: string;
@@ -20,10 +21,7 @@ export interface PublicTestimonial {
   created_at?: string;
 }
 
-/**
- * Colours for a public card. These are plain values, not app tokens, because
- * the card also renders inside an iframe on someone else's website.
- */
+/** Explicit colors keep embedded cards independent of their host page. */
 export interface QuoteTheme {
   surface: string;
   text: string;
@@ -34,21 +32,21 @@ export interface QuoteTheme {
 }
 
 export const LIGHT_QUOTE_THEME: QuoteTheme = {
-  surface: "#FDFCFA",
-  text: "#1A1714",
-  muted: "#635C54",
-  border: "#E2DCD0",
-  accent: "#C0902A",
-  chip: "#F5ECD4",
+  surface: "#ffffff",
+  text: "#112f28",
+  muted: "#536862",
+  border: "#dfe6e2",
+  accent: "#dc9311",
+  chip: "#e7f2ea",
 };
 
 export const DARK_QUOTE_THEME: QuoteTheme = {
-  surface: "#1C1A17",
-  text: "#F8F5EE",
-  muted: "#A8A094",
-  border: "#38332C",
-  accent: "#D9B45A",
-  chip: "#2E2A23",
+  surface: "#15362e",
+  text: "#fffdf6",
+  muted: "#bdd0c9",
+  border: "#37554c",
+  accent: "#ffc55a",
+  chip: "#35594c",
 };
 
 interface QuoteCardProps {
@@ -56,7 +54,6 @@ interface QuoteCardProps {
   theme?: QuoteTheme;
   showRating?: boolean;
   showDate?: boolean;
-  /** Larger type, for a single featured quote. */
   featured?: boolean;
   className?: string;
   style?: CSSProperties;
@@ -68,7 +65,6 @@ function monthYear(dateString?: string): string {
   return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("en-US", { month: "short", year: "numeric" });
 }
 
-/** One testimonial, as visitors see it on a wall or in an embedded widget. */
 export function QuoteCard({
   testimonial: t,
   theme = LIGHT_QUOTE_THEME,
@@ -78,78 +74,101 @@ export function QuoteCard({
   className,
   style,
 }: QuoteCardProps) {
-  const hasVideo = t.type === "video" && !!t.video_url;
-  const hasAudio = t.type === "audio" && !!t.audio_url;
+  const [expanded, setExpanded] = useState(false);
+  const [brokenPhoto, setBrokenPhoto] = useState<string>();
+  const [brokenMedia, setBrokenMedia] = useState<string>();
   const text = (t.content ?? "").trim();
-  const role = roleLine(t.author_title, t.author_company);
-  const rating = t.rating != null && t.rating >= 1 ? Math.min(5, Math.round(t.rating)) : null;
+  const anonymous = t.display_preference === "anonymous";
+  const name = maskName(t.author_name, t.display_preference);
+  const role = anonymous ? "" : roleLine(t.author_title, t.author_company);
+  const rating = showRating && t.rating != null && t.rating >= 1 ? Math.min(5, Math.round(t.rating)) : null;
   const date = showDate ? monthYear(t.created_at) : "";
+  const media = t.type === "video" ? t.video_url : t.type === "audio" ? t.audio_url : null;
+  const long = text.length > 400;
 
   return (
     <figure
-      className={cn("flex h-full flex-col rounded-2xl border", featured ? "p-7 sm:p-9" : "p-5 sm:p-6", className)}
+      className={cn(
+        "flex h-full min-w-0 flex-col rounded-[1.25rem] border shadow-[0_4px_18px_rgba(13,45,33,0.04)] [overflow-wrap:anywhere]",
+        featured ? "p-[clamp(1.25rem,5%,2.5rem)]" : "p-[clamp(1rem,6%,1.6rem)]",
+        className,
+      )}
       style={{ backgroundColor: theme.surface, borderColor: theme.border, color: theme.text, ...style }}
     >
-      {showRating && rating != null && (
-        <div className="mb-4 flex items-center gap-0.5" role="img" aria-label={`${rating} out of 5 stars`}>
-          {Array.from({ length: 5 }, (_, i) => (
-            <Star
-              key={i}
-              aria-hidden="true"
-              className={featured ? "h-5 w-5" : "h-4 w-4"}
-              strokeWidth={1.5}
-              style={{
-                color: i < rating ? theme.accent : theme.border,
-                fill: i < rating ? theme.accent : "transparent",
-              }}
-            />
-          ))}
+      <div className="mb-4 flex items-center justify-between gap-2">
+        {rating !== null && (
+          <div className="flex items-center gap-0.5" role="img" aria-label={`${rating} out of 5 stars`}>
+            {Array.from({ length: 5 }, (_, i) => (
+              <Star
+                key={i}
+                aria-hidden="true"
+                className={featured ? "h-5 w-5" : "h-4 w-4"}
+                strokeWidth={1.5}
+                style={{
+                  color: i < rating ? theme.accent : theme.muted,
+                  opacity: i < rating ? 1 : 0.5,
+                  fill: i < rating ? theme.accent : "transparent",
+                  filter: i < rating ? `drop-shadow(0 0 0.6px ${theme.text})` : undefined,
+                }}
+              />
+            ))}
+          </div>
+        )}
+        <Quote className="h-6 w-6 shrink-0 rotate-180" strokeWidth={0} fill="currentColor" aria-hidden="true"
+          style={{ color: rating ? theme.text : theme.accent, opacity: rating ? 0.16 : 1 }} />
+      </div>
+
+      {media && (brokenMedia === media ? (
+        <p className="mb-3 text-sm" role="status" style={{ color: theme.muted }}>
+          Recording unavailable.{" "}
+          <button type="button" className="underline underline-offset-4" onClick={() => setBrokenMedia(undefined)}>Retry</button>
+        </p>
+      ) : t.type === "video" ? (
+        <video
+          src={media} poster={!anonymous ? t.thumbnail_url ?? undefined : undefined}
+          aria-label={`Video testimonial from ${name}`} onError={() => setBrokenMedia(media)}
+          controls playsInline preload="metadata" className="mb-4 aspect-video w-full rounded-xl bg-black object-contain"
+        />
+      ) : (
+        <audio src={media} aria-label={`Audio testimonial from ${name}`} controls preload="none"
+          onError={() => setBrokenMedia(media)} className="mb-4 w-full" />
+      ))}
+
+      {text && (
+        <div className="flex-1">
+          <blockquote
+            className={cn(
+              "whitespace-pre-line text-pretty",
+              text.length > 250 ? "text-[1rem] leading-relaxed" : featured ? "quote text-[clamp(1.65rem,4.4cqi,2.3rem)]" : "quote text-[1.48rem]",
+              long && !expanded && "line-clamp-6",
+            )}
+          >
+            <span aria-hidden="true">&ldquo;</span>{text}<span aria-hidden="true">&rdquo;</span>
+          </blockquote>
+          {long && (
+            <button type="button" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}
+              className="mt-2 inline-flex items-center gap-1 py-1.5 text-sm font-semibold hover:underline">
+              {expanded ? "Show less" : "Read full story"} <ChevronDown className={cn("h-4 w-4", expanded && "rotate-180")} />
+            </button>
+          )}
         </div>
       )}
 
-      {hasVideo && (
-        <video
-          src={t.video_url ?? undefined}
-          poster={t.thumbnail_url ?? undefined}
-          controls
-          playsInline
-          preload="metadata"
-          className="mb-4 aspect-video w-full rounded-xl bg-black object-contain"
-        />
-      )}
-
-      {hasAudio && (
-        <audio src={t.audio_url ?? undefined} controls preload="none" className="mb-4 w-full" />
-      )}
-
-      {text && (
-        <blockquote
-          className={cn(
-            "quote flex-1 text-pretty",
-            featured ? "text-[1.6rem] sm:text-[1.9rem]" : text.length > 320 ? "text-[1.05rem]" : "text-[1.2rem]",
-          )}
-        >
-          <span aria-hidden="true">&ldquo;</span>
-          {text}
-          <span aria-hidden="true">&rdquo;</span>
-        </blockquote>
-      )}
-
-      <figcaption className={cn("flex items-center gap-3", text || hasVideo || hasAudio ? "mt-5" : "")}>
+      <figcaption className="mt-5 flex items-center gap-3 border-t pt-4" style={{ borderColor: theme.border }}>
         <span
           className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full text-xs font-semibold"
           style={{ backgroundColor: theme.chip, color: theme.text }}
+          aria-hidden="true"
         >
-          {t.author_avatar ? (
-            <img src={t.author_avatar} alt="" loading="lazy" className="h-full w-full object-cover" />
-          ) : (
-            <span aria-hidden="true">{initials(t.author_name)}</span>
-          )}
+          {anonymous ? <UserRound className="h-5 w-5" /> : t.author_avatar && brokenPhoto !== t.author_avatar ? (
+            <img src={t.author_avatar} alt="" loading="lazy" onError={() => setBrokenPhoto(t.author_avatar!)}
+              className="h-full w-full object-cover" />
+          ) : initials(name)}
         </span>
         <span className="min-w-0">
-          <span className="block truncate text-sm font-semibold">{t.author_name}</span>
+          <span className="block text-sm font-semibold">{name}</span>
           {(role || date) && (
-            <span className="block truncate text-xs" style={{ color: theme.muted }}>
+            <span className="mt-0.5 block text-[0.8125rem] leading-snug" style={{ color: theme.muted }}>
               {[role, date].filter(Boolean).join(" · ")}
             </span>
           )}

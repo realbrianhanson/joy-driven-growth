@@ -201,7 +201,9 @@ export function toCsv(rows: Record<string, unknown>[]): string {
   if (rows.length === 0) return "";
   const headers = Object.keys(rows[0]);
   const escape = (value: unknown) => {
-    const s = value == null ? "" : String(value);
+    const raw = value == null ? "" : String(value);
+    // Keep user-entered text literal when a spreadsheet opens the export.
+    const s = typeof value === "string" && /^[\s]*[=+@-]/.test(raw) ? "'" + raw : raw;
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   return [headers.join(","), ...rows.map((row) => headers.map((h) => escape(row[h])).join(","))].join("\n");

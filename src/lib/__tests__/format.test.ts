@@ -91,6 +91,7 @@ describe("colour helpers", () => {
   it("picks dark text for light colours and white text for dark colours", () => {
     expect(readableTextColor("#F8F6F1")).toBe("#1a1714");
     expect(readableTextColor("#FFD84D")).toBe("#1a1714");
+    expect(readableTextColor("#efa04d")).toBe("#1a1714");
     expect(readableTextColor("#1A1714")).toBe("#ffffff");
     expect(readableTextColor("#2563EB")).toBe("#ffffff");
     expect(readableTextColor("not a colour")).toBe("#ffffff");

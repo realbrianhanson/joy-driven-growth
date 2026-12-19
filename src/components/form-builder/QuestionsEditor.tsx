@@ -40,12 +40,12 @@ function QuestionRow({ question: q, index, open, onToggle, onChange, onDelete }:
         >
           <GripVertical className="h-4 w-4" />
         </button>
-        <button type="button" onClick={onToggle} aria-expanded={open} className="flex min-w-0 flex-1 items-center gap-3 rounded-md px-1 py-1.5 text-left">
+        <button type="button" id={`question-row-${index}`} onClick={onToggle} aria-expanded={open} className="flex min-w-0 flex-1 items-center gap-3 rounded-md px-1 py-1.5 text-left">
           <span className="min-w-0 flex-1">
-            <span className={cn("block truncate text-sm", q.question.trim() ? "font-medium text-foreground" : "italic text-muted-foreground")}>
+            <span className={cn("line-clamp-3 break-words text-sm leading-snug", q.question.trim() ? "font-medium text-foreground" : "italic text-muted-foreground")}>
               {q.question.trim() || "New question"}
             </span>
-            <span className="block text-xs text-muted-foreground">
+            <span className="mt-1 block text-xs text-muted-foreground">
               {q.type === "short_text" ? "Short answer" : "Long answer"} · {q.required ? "Required" : "Optional"}
             </span>
           </span>
@@ -77,7 +77,7 @@ function QuestionRow({ question: q, index, open, onToggle, onChange, onDelete }:
                   role="radio"
                   aria-checked={q.type === type}
                   onClick={() => onChange({ type })}
-                  className={cn("rounded-md px-3 py-1.5 text-sm transition-colors", q.type === type ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground")}
+                  className={cn("rounded-md px-2.5 py-2 text-sm transition-colors", q.type === type ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground")}
                 >
                   {type === "long_text" ? "Long answer" : "Short answer"}
                 </button>
@@ -125,7 +125,7 @@ export function QuestionsEditor({ questions, onChange }: Props) {
     <div>
       {questions.length === 0 ? (
         <p className="rounded-xl border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
-          No written questions. Clients get one open box to write in.
+          No prompts yet. Written responses use a single open text box.
         </p>
       ) : (
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>

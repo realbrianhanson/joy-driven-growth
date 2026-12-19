@@ -22,11 +22,16 @@ import { copyText } from "@/components/shared/CopyButton";
 import { normalizeWidgetLayout } from "@/components/shared/WidgetRenderer";
 import { useDeleteWidget, useUpdateWidget, useWidgets } from "@/hooks/use-widgets";
 import { formatCompact, pluralize } from "@/lib/format";
+import { useWorkspace } from "@/hooks/use-workspace";
+import { useApprovedTestimonials } from "@/components/shared/TestimonialPicker";
 import { PUBLIC_APP_URL } from "@/lib/config";
 import { WIDGET_LAYOUTS, widgetEmbedCode } from "@/lib/widgets";
 
 export default function Widgets() {
   const navigate = useNavigate();
+  const { canEdit } = useWorkspace();
+  const { approved, isLoading: loadingStories, error: storyError } = useApprovedTestimonials();
+  const eligible = new Set(approved.map(({ id }) => id));
   const { data: widgets, isLoading, error, refetch } = useWidgets();
   const deleteMutation = useDeleteWidget();
   const updateMutation = useUpdateWidget();
@@ -56,6 +61,11 @@ export default function Widgets() {
   };
 
   const toggleActive = (id: string, active: boolean) => {
+    if (active && !storyError && !loadingStories && !list.find((entry) => entry.id === id)?.testimonial_ids?.some((item) => eligible.has(item))) {
+      toast.error("Choose an approved testimonial with permission to publish first.");
+      navigate(`/dashboard/widgets/${id}`);
+      return;
+    }
     updateMutation.mutate(
       { id, is_active: active },
       {
@@ -71,7 +81,7 @@ export default function Widgets() {
         title="Widgets"
         description="A widget shows testimonials on your own website. You paste one line of code, once."
         actions={
-          list.length > 0 && (
+          canEdit && list.length > 0 && (
             <Button asChild>
               <Link to="/dashboard/widgets/new">
                 <Plus className="mr-1.5" /> New widget
@@ -92,9 +102,9 @@ export default function Widgets() {
       ) : list.length === 0 ? (
         <EmptyState
           icon={LayoutGrid}
-          title="Put testimonials on your website"
+          title={canEdit ? "Put testimonials on your website" : "No widgets yet"}
           description="Choose a layout, pick the testimonials, and copy one line of code. It works on any site that lets you paste custom code."
-          actions={
+          actions={canEdit &&
             <Button asChild>
               <Link to="/dashboard/widgets/new">
                 <Plus className="mr-1.5" /> Create a widget
@@ -107,7 +117,8 @@ export default function Widgets() {
           {list.map((widget) => {
             const layout = WIDGET_LAYOUTS[normalizeWidgetLayout(widget.type)];
             const active = widget.is_active !== false;
-            const count = widget.testimonial_ids?.length ?? 0;
+            const available = widget.testimonial_ids?.filter((id) => eligible.has(id)).length ?? 0;
+            const count = normalizeWidgetLayout(widget.type) === "single" ? Math.min(1, available) : available;
             return (
               <li key={widget.id} className="flex flex-col rounded-2xl border border-border bg-card shadow-subtle">
                 <div className="flex items-start justify-between gap-3 px-5 pt-5">
@@ -117,16 +128,16 @@ export default function Widgets() {
                     </span>
                     <div className="min-w-0">
                       <h2 className="truncate text-base font-semibold text-foreground">
-                        <Link to={`/dashboard/widgets/${widget.id}`} className="hover:underline hover:underline-offset-4">
+                        {canEdit ? <Link to={`/dashboard/widgets/${widget.id}`} className="hover:underline hover:underline-offset-4">
                           {widget.name}
-                        </Link>
+                        </Link> : widget.name}
                       </h2>
                       <p className="text-xs text-muted-foreground">
-                        {layout.label} · {pluralize(count, "testimonial")}
+                        {layout.label} · {loadingStories ? "Loading…" : storyError ? "Count unavailable" : pluralize(count, "testimonial")}
                       </p>
                     </div>
                   </div>
-                  <DropdownMenu>
+                  {canEdit && <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button variant="ghost" size="icon" className="-mr-2 -mt-1.5 h-8 w-8" aria-label={`More actions for ${widget.name}`}>
                         <MoreHorizontal />
@@ -136,17 +147,17 @@ export default function Widgets() {
                       <DropdownMenuItem onSelect={() => navigate(`/dashboard/widgets/${widget.id}`)}>
                         <Pencil className="mr-2 h-4 w-4" /> Edit
                       </DropdownMenuItem>
-                      <DropdownMenuItem asChild>
+                      {active && <DropdownMenuItem asChild>
                         <a href={`${PUBLIC_APP_URL}/embed/widget/${widget.id}`} target="_blank" rel="noopener noreferrer">
                           <ExternalLink className="mr-2 h-4 w-4" /> Open live widget
                         </a>
-                      </DropdownMenuItem>
+                      </DropdownMenuItem>}
                       <DropdownMenuSeparator />
                       <DropdownMenuItem onSelect={() => setDeleteId(widget.id)} className="text-destructive focus:text-destructive">
                         <Trash2 className="mr-2 h-4 w-4" /> Delete
                       </DropdownMenuItem>
                     </DropdownMenuContent>
-                  </DropdownMenu>
+                  </DropdownMenu>}
                 </div>
 
                 <div className="mt-4 flex items-end justify-between gap-3 px-5">
@@ -156,19 +167,25 @@ export default function Widgets() {
                   </div>
                   <label className="flex items-center gap-2 text-xs text-muted-foreground">
                     {active ? "On" : "Off"}
-                    <Switch checked={active} onCheckedChange={(checked) => toggleActive(widget.id, checked)} aria-label={`Show ${widget.name} on your website`} />
+                    {canEdit && <Switch disabled={updateMutation.isPending || (!active && (loadingStories || !!storyError))} checked={active} onCheckedChange={(checked) => toggleActive(widget.id, checked)} aria-label={`Show ${widget.name} on your website`} />}
                   </label>
                 </div>
 
-                <div className="mt-5 flex gap-2 border-t border-border-subtle px-5 py-3">
+                <div className="mt-5 flex flex-wrap gap-2 border-t border-border-subtle px-5 py-3">
                   <Button className="flex-1" onClick={() => void copyCode(widget.id)}>
                     <Code2 className="mr-1.5" /> Copy code
                   </Button>
-                  <Button asChild variant="outline" className="flex-1">
+                  {canEdit ? <Button asChild variant="outline" className="flex-1">
                     <Link to={`/dashboard/widgets/${widget.id}`}>
                       <Pencil className="mr-1.5" /> Edit
                     </Link>
-                  </Button>
+                  </Button> : active && (
+                    <Button asChild variant="outline" className="flex-1">
+                      <a href={`${PUBLIC_APP_URL}/embed/widget/${widget.id}`} target="_blank" rel="noopener noreferrer">
+                        <ExternalLink /> Open
+                      </a>
+                    </Button>
+                  )}
                 </div>
               </li>
             );

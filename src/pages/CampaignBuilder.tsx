@@ -92,9 +92,9 @@ export default function CampaignBuilder() {
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
   const draftId = searchParams.get("draft");
-  const { workspaceOwnerId } = useWorkspace();
+  const { workspaceOwnerId, canEdit } = useWorkspace();
   const { plan, isLoading: planLoading } = usePlan();
-  const allowance = SMS_MONTHLY_ALLOWANCE[plan] ?? 0;
+  const allowance = SMS_MONTHLY_ALLOWANCE[plan];
   const { data: forms, isLoading: formsLoading } = useForms();
 
   const [step, setStep] = useState(0);
@@ -108,10 +108,10 @@ export default function CampaignBuilder() {
   const [busy, setBusy] = useState<null | "draft" | "send">(null);
 
   const { data: draft, isLoading: draftLoading } = useQuery({
-    queryKey: ["campaign-draft", draftId],
-    enabled: !!draftId,
+    queryKey: ["campaign-draft", workspaceOwnerId, draftId],
+    enabled: !!draftId && canEdit,
     queryFn: async () => {
-      const { data, error } = await supabase.from("campaigns").select("*").eq("id", draftId!).eq("status", "draft").maybeSingle();
+      const { data, error } = await supabase.from("campaigns").select("*").eq("user_id", workspaceOwnerId!).eq("id", draftId!).eq("status", "draft").maybeSingle();
       if (error) throw error;
       return data;
     },
@@ -172,7 +172,7 @@ export default function CampaignBuilder() {
   /** Saves the campaign: updates the open draft, or creates a new row. */
   const saveCampaign = async (status: "draft") => {
     const query = draft
-      ? supabase.from("campaigns").update(campaignFields(status)).eq("id", draft.id).select().single()
+      ? supabase.from("campaigns").update(campaignFields(status)).eq("user_id", workspaceOwnerId!).eq("id", draft.id).eq("status", "draft").select().single()
       : supabase.from("campaigns").insert(campaignFields(status)).select().single();
     const { data, error } = await query;
     if (error) throw error;
@@ -196,7 +196,7 @@ export default function CampaignBuilder() {
   };
 
   const send = async () => {
-    if (!workspaceOwnerId || firstProblemStep !== -1 || busy) return;
+    if (!canEdit || allowance === 0 || !workspaceOwnerId || firstProblemStep !== -1 || busy) return;
     setBusy("send");
     try {
       // The campaign is saved as a draft, then the server checks every rule and queues the texts.
@@ -208,6 +208,11 @@ export default function CampaignBuilder() {
       const failure = error ? ((await readFunctionError(error)) ?? { error: "unreachable" }) : result?.error ? result : null;
 
       void queryClient.invalidateQueries({ queryKey: ["campaigns"] });
+      if (failure?.error === "unreachable" || (!failure && !result?.ok)) {
+        toast.error("We couldn’t confirm whether texts were queued. Check the campaign status before retrying.");
+        navigate("/dashboard/campaigns", { replace: true });
+        return;
+      }
       if (failure) {
         toast.error(startErrorMessage(failure), { description: "Nothing was sent. The campaign is saved as a draft.", duration: 9000 });
         if (!draft) navigate(`/dashboard/campaigns/new?draft=${campaign.id}`, { replace: true });
@@ -217,16 +222,23 @@ export default function CampaignBuilder() {
       toast.success(
         result?.status === "scheduled"
           ? `Scheduled for ${new Date(scheduledAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`
-          : `${pluralize(result?.queued ?? recipients.valid.length, "text")} queued. Sending starts within a minute.`,
+          : `${pluralize(result?.queued ?? recipients.valid.length, "text")} queued. Check delivery on the campaigns page.`,
       );
       navigate("/dashboard/campaigns");
     } catch (err) {
       console.error("Campaign send failed:", err);
-      toast.error("The campaign did not start, and no texts were sent. Try again.");
+      toast.error("We could not confirm the campaign status. Check your campaigns before trying again.");
     } finally {
       setBusy(null);
     }
   };
+
+  if (!canEdit || (draftId && !draftLoading && !draft)) {
+    return <div className="mx-auto max-w-xl p-8 text-center">
+      <h1 className="page-title">{canEdit ? "This draft is unavailable" : "You have view-only access"}</h1>
+      <Button className="mt-5" asChild><Link to="/dashboard/campaigns">Back to campaigns</Link></Button>
+    </div>;
+  }
 
   if (draftId && draftLoading) {
     return (
@@ -560,6 +572,8 @@ export default function CampaignBuilder() {
                 Next
                 <ArrowRight className="ml-2 h-4 w-4" />
               </Button>
+            ) : allowance === 0 ? (
+              <Button onClick={saveDraft} disabled={!!busy}>Save for later</Button>
             ) : (
               <Button onClick={send} disabled={firstProblemStep !== -1 || busy !== null}>
                 {busy === "send" ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Send className="mr-2 h-4 w-4" />}

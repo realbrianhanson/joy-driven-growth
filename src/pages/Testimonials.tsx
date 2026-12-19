@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
-import { ArrowUpDown, Check, ChevronDown, Download, FileUp, Link2, MessageSquareQuote, Plus, Search, Trash2, X } from "lucide-react";
+import { ArrowRight, ArrowUpDown, Check, ChevronDown, Download, FileUp, Link2, MessageSquareQuote, Plus, Search, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -34,79 +34,27 @@ import { TestimonialFormDialog } from "@/components/testimonials/TestimonialForm
 import { ImportDialog } from "@/components/testimonials/ImportDialog";
 import { useForms } from "@/hooks/use-forms";
 import {
-  TESTIMONIAL_PAGE_LIMIT,
   useDeleteTestimonials,
   useSetTestimonialStatus,
   useTestimonials,
   useUpdateTestimonial,
 } from "@/hooks/use-testimonials";
 import { pluralize } from "@/lib/format";
-import { downloadTextFile, sourceLabel, toCsv, type TestimonialRow, type TestimonialStatus } from "@/lib/testimonial";
+import { downloadTextFile, type TestimonialRow, type TestimonialStatus } from "@/lib/testimonial";
+import { LibraryFilters } from "@/components/testimonials/LibraryFilters";
+import {
+  EMPTY_FILTERS, SORT_LABELS, STATUS_TABS, exportTestimonials, filterTestimonials, matchesTab,
+  selectedInView, sortTestimonials, type LibrarySort, type LibraryTab,
+} from "@/lib/testimonial-library";
 import { PUBLIC_APP_URL } from "@/lib/config";
 import { saveErrorMessage } from "@/lib/writes";
 import { useWorkspace } from "@/hooks/use-workspace";
 import { cn } from "@/lib/utils";
 
-type Tab = "all" | "pending" | "approved" | "featured" | "rejected";
-type TypeFilter = "any" | "text" | "video" | "audio";
-type Sort = "newest" | "oldest" | "rating" | "sales";
-
-const TABS: { key: Tab; label: string }[] = [
-  { key: "all", label: "All" },
-  { key: "pending", label: "Needs review" },
-  { key: "approved", label: "Approved" },
-  { key: "featured", label: "Featured" },
-  { key: "rejected", label: "Rejected" },
-];
-
-const SORT_LABELS: Record<Sort, string> = {
-  newest: "Newest first",
-  oldest: "Oldest first",
-  rating: "Highest rated",
-  sales: "Most sales",
-};
-
-const TYPE_LABELS: Record<TypeFilter, string> = {
-  any: "All formats",
-  text: "Written",
-  video: "Video",
-  audio: "Voice",
-};
-
-function matchesSearch(t: TestimonialRow, query: string): boolean {
-  const haystack = [t.author_name, t.author_company, t.author_title, t.content, ...(t.tags ?? [])]
-    .filter(Boolean)
-    .join(" ")
-    .toLowerCase();
-  return query
-    .toLowerCase()
-    .split(/\s+/)
-    .filter(Boolean)
-    .every((word) => haystack.includes(word));
-}
+const PAGE_SIZE = 24;
 
 function exportRows(rows: TestimonialRow[]) {
-  const csv = toCsv(
-    rows.map((t) => ({
-      date: t.created_at,
-      name: t.author_name,
-      title: t.author_title ?? "",
-      company: t.author_company ?? "",
-      email: t.author_email ?? "",
-      testimonial: t.content ?? "",
-      rating: t.rating ?? "",
-      format: t.type ?? "text",
-      status: t.status ?? "pending",
-      featured: t.is_featured ? "yes" : "no",
-      source: sourceLabel(t.source),
-      permission: t.consent_given ? "yes" : "no",
-      sales: Number(t.revenue_attributed ?? 0),
-      video_url: t.video_url ?? "",
-      audio_url: t.audio_url ?? "",
-      tags: (t.tags ?? []).join("; "),
-    })),
-  );
-  downloadTextFile(`testimonials-${new Date().toISOString().slice(0, 10)}.csv`, csv);
+  downloadTextFile(`testimonials-${new Date().toISOString().slice(0, 10)}.csv`, exportTestimonials(rows));
 }
 
 export default function Testimonials() {
@@ -119,11 +67,22 @@ export default function Testimonials() {
   const updateMutation = useUpdateTestimonial();
   const deleteMutation = useDeleteTestimonials();
   const { canEdit, isOwner } = useWorkspace();
+  const [params, setParams] = useSearchParams();
+  const tab = STATUS_TABS.find(({ key }) => key === params.get("status"))?.key ?? "all";
+  const setTab = (status: LibraryTab) => {
+    const next = new URLSearchParams(params);
+    if (status === "all") next.delete("status");
+    else next.set("status", status);
+    setParams(next, { replace: true });
+  };
+  const listPath = `/dashboard/testimonials${tab === "all" ? "" : "?status=" + tab}`;
+  const openPath = (id: string, status: LibraryTab = tab) =>
+    `/dashboard/testimonials/${id}${status === "all" ? "" : "?status=" + status}`;
 
   const [search, setSearch] = useState("");
-  const [tab, setTab] = useState<Tab>("all");
-  const [typeFilter, setTypeFilter] = useState<TypeFilter>("any");
-  const [sort, setSort] = useState<Sort>("newest");
+  const [filters, setFilters] = useState(EMPTY_FILTERS);
+  const [sort, setSort] = useState<LibrarySort>("newest");
+  const [limit, setLimit] = useState(PAGE_SIZE);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [addOpen, setAddOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
@@ -144,59 +103,67 @@ export default function Testimonials() {
   useEffect(() => {
     if (openId && !isLoading && !error && data && !byId.has(openId)) {
       toast.error("That testimonial no longer exists.");
-      navigate("/dashboard/testimonials", { replace: true });
+      navigate(listPath, { replace: true });
     }
-  }, [openId, isLoading, error, data, byId, navigate]);
+  }, [openId, isLoading, error, data, byId, navigate, listPath]);
 
-  // Drop selections for rows that were deleted.
+  const filtered = useMemo(() => filterTestimonials(all, filters, search), [all, filters, search]);
+  const visible = useMemo(() => sortTestimonials(filtered.filter((t) => matchesTab(t, tab)), sort), [filtered, tab, sort]);
+  const pending = useMemo(() => visible.filter((t) => matchesTab(t, "pending")), [visible]);
+  const pendingTotal = all.filter((t) => matchesTab(t, "pending")).length;
+  const filtersActive = Object.values(filters).some(Boolean) || !!search.trim();
+  const activeSelection = selectedInView(visible, selected);
+  const selectedIds = activeSelection.map((row) => row.id);
+  const allVisibleSelected = visible.length > 0 && selectedIds.length === visible.length;
+  const missingConsent = activeSelection.some((t) => !t.consent_given);
+  const busy = statusMutation.isPending || deleteMutation.isPending;
+  const openIndex = visible.findIndex((t) => t.id === openId);
+
+  // Never carry unseen selections into a bulk action.
+  useEffect(() => {
+    setSelected(new Set());
+    setLimit(PAGE_SIZE);
+  }, [filters, search, tab, sort]);
+
   useEffect(() => {
     setSelected((prev) => {
-      const next = new Set([...prev].filter((id) => byId.has(id)));
-      return next.size === prev.size ? prev : next;
+      if (prev.size === 0) return prev;
+      const rows = selectedInView(visible, prev);
+      return rows.length === prev.size ? prev : new Set(rows.map((row) => row.id));
     });
-  }, [byId]);
+  }, [visible]);
 
-  const counts = useMemo<Record<Tab, number>>(
-    () => ({
-      all: all.length,
-      pending: all.filter((t) => (t.status ?? "pending") === "pending").length,
-      approved: all.filter((t) => t.status === "approved").length,
-      featured: all.filter((t) => t.is_featured).length,
-      rejected: all.filter((t) => t.status === "rejected").length,
-    }),
-    [all],
-  );
-
-  const visible = useMemo(() => {
-    const list = all.filter((t) => {
-      const status = t.status ?? "pending";
-      if (tab === "featured" ? !t.is_featured : tab !== "all" && status !== tab) return false;
-      if (typeFilter !== "any" && (t.type ?? "text") !== typeFilter) return false;
-      if (search.trim() && !matchesSearch(t, search)) return false;
-      return true;
-    });
-    const time = (t: TestimonialRow) => new Date(t.created_at).getTime();
-    const sorters: Record<Sort, (a: TestimonialRow, b: TestimonialRow) => number> = {
-      newest: (a, b) => time(b) - time(a),
-      oldest: (a, b) => time(a) - time(b),
-      rating: (a, b) => (b.rating ?? 0) - (a.rating ?? 0) || time(b) - time(a),
-      sales: (a, b) => Number(b.revenue_attributed ?? 0) - Number(a.revenue_attributed ?? 0) || time(b) - time(a),
-    };
-    return [...list].sort(sorters[sort]);
-  }, [all, tab, typeFilter, search, sort]);
-
-  const filtersActive = tab !== "all" || typeFilter !== "any" || search.trim().length > 0;
-  const selectedIds = [...selected];
-  const allVisibleSelected = visible.length > 0 && visible.every((t) => selected.has(t.id));
+  const clearFilters = () => {
+    setFilters(EMPTY_FILTERS);
+    setSearch("");
+    setTab("all");
+  };
 
   const setStatus = (ids: string[], status: TestimonialStatus) => {
+    if (busy || !canEdit) return;
+    if (status === "approved" && ids.some((id) => !byId.get(id)?.consent_given)) {
+      toast.error("Record each client’s permission before approving.");
+      return;
+    }
+    const changed = ids.filter((id) => (byId.get(id)?.status ?? "pending") !== status);
+    if (!changed.length) {
+      toast.info("These testimonials already have that status.");
+      return;
+    }
+    const inQueue = openIndex >= 0 && tab === "pending" && status !== "pending" && changed.includes(openId!);
+    const next = visible[openIndex + 1] ?? visible[openIndex - 1];
     statusMutation.mutate(
-      { ids, status },
+      { ids: changed, status },
       {
-        onSuccess: () => {
+        onSuccess: (count) => {
           const label = status === "approved" ? "approved" : status === "rejected" ? "rejected" : "moved to review";
-          toast.success(ids.length === 1 ? `Testimonial ${label}` : `${ids.length} testimonials ${label}`);
-          if (ids.length > 1) setSelected(new Set());
+          if (count === changed.length) toast.success(
+            count === 1 ? `Testimonial ${label}` : `${count} testimonials ${label}`,
+            inQueue ? { id: "review-queue", duration: 1500 } : undefined,
+          );
+          else toast.warning(`${count} of ${changed.length} updated. Check permission and try again.`);
+          setSelected(new Set());
+          if (inQueue && count === changed.length) navigate(next ? openPath(next.id) : listPath, { replace: true });
         },
         onError: (err) => toast.error(saveErrorMessage(err, "That did not save. Try again.")),
       },
@@ -214,10 +181,11 @@ export default function Testimonials() {
     const ids = deleteIds;
     setDeleteIds([]);
     deleteMutation.mutate(ids, {
-      onSuccess: () => {
-        toast.success(ids.length === 1 ? "Testimonial deleted" : `${ids.length} testimonials deleted`);
+      onSuccess: (count) => {
+        if (count === ids.length) toast.success(count === 1 ? "Testimonial deleted" : `${count} testimonials deleted`);
+        else toast.warning(`${count} of ${ids.length} deleted. Check your permissions.`);
         setSelected(new Set());
-        if (openId && ids.includes(openId)) navigate("/dashboard/testimonials", { replace: true });
+        if (openId && ids.includes(openId)) navigate(listPath, { replace: true });
       },
       onError: (err) => toast.error(saveErrorMessage(err, "The delete failed. Try again.")),
     });
@@ -237,8 +205,8 @@ export default function Testimonials() {
   const addMenu = canEdit && (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button>
-          <Plus className="mr-1.5" /> Add testimonials <ChevronDown className="ml-1.5 opacity-70" />
+        <Button className="px-3 sm:px-4">
+          <Plus /> Add testimonials <ChevronDown className="opacity-70" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-60">
@@ -269,16 +237,24 @@ export default function Testimonials() {
         description={
           isLoading
             ? "Loading"
-            : counts.all === 0
+            : all.length === 0
               ? "Everything your clients send lands here."
-              : `${pluralize(counts.all, "testimonial")}${counts.pending > 0 ? ` · ${counts.pending} to review` : ""}`
+              : `${pluralize(all.length, "testimonial")}${pendingTotal > 0 ? ` · ${pendingTotal} to review` : ""}`
         }
         actions={
           <>
-            {counts.all > 0 && (
-              <Button variant="outline" onClick={() => exportRows(all)}>
-                <Download className="mr-1.5" /> Export
-              </Button>
+            {all.length > 0 && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="outline" className="px-3 sm:px-4"><Download /> Export</Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-64">
+                  <DropdownMenuLabel>Private CSV with contact details</DropdownMenuLabel>
+                  <DropdownMenuItem onSelect={() => exportRows(all)}>All testimonials ({all.length})</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => exportRows(visible)} disabled={!visible.length}>Current results ({visible.length})</DropdownMenuItem>
+                  {selectedIds.length > 0 && <DropdownMenuItem onSelect={() => exportRows(activeSelection)}>Selected ({selectedIds.length})</DropdownMenuItem>}
+                </DropdownMenuContent>
+              </DropdownMenu>
             )}
             {addMenu}
           </>
@@ -293,7 +269,7 @@ export default function Testimonials() {
             <Skeleton key={i} className="h-64 w-full rounded-2xl" />
           ))}
         </div>
-      ) : counts.all === 0 ? (
+      ) : all.length === 0 ? (
         <EmptyState
           icon={MessageSquareQuote}
           title="Get your first testimonial"
@@ -323,44 +299,68 @@ export default function Testimonials() {
         />
       ) : (
         <>
-          <div className="mb-5 flex flex-col gap-3 lg:flex-row lg:items-center">
+          <label className="relative mb-3 flex h-11 items-center gap-3 rounded-xl border border-input bg-card px-3 text-sm font-medium md:hidden">
+            Status
+            <select className="h-full min-w-0 flex-1 appearance-none bg-transparent pr-7 text-right text-base text-primary"
+              value={tab} onChange={(event) => setTab(event.target.value as LibraryTab)} aria-label="Filter by status">
+              {STATUS_TABS.map(({ key, label }) => (
+                <option key={key} value={key}>
+                  {label} ({filtered.filter((t) => matchesTab(t, key)).length})
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-3 h-4 w-4" />
+          </label>
+          <div className="mb-5 hidden rounded-2xl border border-border bg-card p-2 shadow-subtle md:block">
+            <div className="flex items-center gap-1 overflow-x-auto scrollbar-thin" role="group" aria-label="Filter by status">
+              {STATUS_TABS.map(({ key, label }) => {
+                const active = tab === key;
+                const count = filtered.filter((t) => matchesTab(t, key)).length;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setTab(key)}
+                    className={cn(
+                      "flex shrink-0 items-center gap-2 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors",
+                      active ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                    )}
+                  >
+                    {label}
+                    <span className={cn(
+                      "rounded-md px-1.5 py-0.5 text-xs font-semibold tabular-nums",
+                      key === "pending" && count > 0 ? "bg-gold-light text-gold-deep" : active ? "bg-card/15" : "bg-muted text-muted-foreground",
+                    )}>{count}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-center">
             <div className="relative flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search names, companies, words or tags"
+                placeholder="Search clients, quotes, email or tags"
                 aria-label="Search testimonials"
                 className="pl-10"
               />
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <LibraryFilters all={all} forms={forms ?? []} filters={filters} onChange={setFilters} count={visible.length} />
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="outline">
-                    {TYPE_LABELS[typeFilter]} <ChevronDown className="ml-1.5 opacity-70" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-44">
-                  <DropdownMenuLabel>Format</DropdownMenuLabel>
-                  <DropdownMenuRadioGroup value={typeFilter} onValueChange={(v) => setTypeFilter(v as TypeFilter)}>
-                    {(Object.keys(TYPE_LABELS) as TypeFilter[]).map((key) => (
-                      <DropdownMenuRadioItem key={key} value={key}>{TYPE_LABELS[key]}</DropdownMenuRadioItem>
-                    ))}
-                  </DropdownMenuRadioGroup>
-                </DropdownMenuContent>
-              </DropdownMenu>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="outline">
-                    <ArrowUpDown className="mr-1.5" /> {SORT_LABELS[sort]}
+                  <Button variant="outline" className="flex-1 px-2 sm:flex-none sm:px-3">
+                    <ArrowUpDown /> {SORT_LABELS[sort]}
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-44">
                   <DropdownMenuLabel>Sort</DropdownMenuLabel>
-                  <DropdownMenuRadioGroup value={sort} onValueChange={(v) => setSort(v as Sort)}>
-                    {(Object.keys(SORT_LABELS) as Sort[]).map((key) => (
+                  <DropdownMenuRadioGroup value={sort} onValueChange={(v) => setSort(v as LibrarySort)}>
+                    {(Object.keys(SORT_LABELS) as LibrarySort[]).map((key) => (
                       <DropdownMenuRadioItem key={key} value={key}>{SORT_LABELS[key]}</DropdownMenuRadioItem>
                     ))}
                   </DropdownMenuRadioGroup>
@@ -369,40 +369,22 @@ export default function Testimonials() {
             </div>
           </div>
 
-          <div className="mb-6 flex items-center gap-1 overflow-x-auto border-b border-border scrollbar-thin" role="tablist" aria-label="Filter by status">
-            {TABS.map(({ key, label }) => {
-              const active = tab === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setTab(key)}
-                  className={cn(
-                    "relative flex shrink-0 items-center gap-2 px-3 py-3 text-sm transition-colors",
-                    active ? "font-semibold text-foreground" : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {label}
-                  <span
-                    className={cn(
-                      "rounded-full px-1.5 py-0.5 text-[0.6875rem] font-semibold tabular-nums leading-none",
-                      key === "pending" && counts.pending > 0 ? "bg-gold-light text-gold-deep" : "bg-muted text-muted-foreground",
-                    )}
-                  >
-                    {counts[key]}
-                  </span>
-                  {active && <span className="absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-foreground" />}
-                </button>
-              );
-            })}
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-3 text-sm text-muted-foreground">
+              <span role="status">{pluralize(visible.length, "result")}</span>
+              {filtersActive && visible.length > 0 && <button type="button" onClick={clearFilters} className="inline-flex items-center gap-1 font-medium text-foreground hover:underline"><X className="h-3.5 w-3.5" /> Clear filters</button>}
+            </div>
+            {canEdit && pending.length > 0 && (tab === "all" || tab === "pending") && (
+              <Button variant="ghost" size="sm" className="bg-gold-light text-gold-deep hover:bg-gold-light/70 hover:text-gold-deep" onClick={() => navigate(openPath(pending[0].id, "pending"))}>
+                Review {pending.length} pending <ArrowRight />
+              </Button>
+            )}
           </div>
 
-          {selected.size > 0 && (
-            <div className="sticky top-16 z-20 mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-foreground bg-card px-4 py-2.5 shadow-hover md:top-3">
+          {selectedIds.length > 0 && (
+            <div className="sticky top-16 z-20 mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-foreground bg-card px-4 py-2.5 shadow-hover lg:top-3">
               <p className="text-sm text-foreground">
-                <strong className="tabular-nums">{selected.size}</strong> selected
+                <strong className="tabular-nums">{selectedIds.length}</strong> selected
                 <button type="button" onClick={toggleSelectAll} className="ml-3 text-muted-foreground underline underline-offset-2 hover:text-foreground">
                   {allVisibleSelected ? "Clear" : `Select all ${visible.length}`}
                 </button>
@@ -410,44 +392,43 @@ export default function Testimonials() {
               <div className="flex flex-wrap items-center gap-1.5">
                 {canEdit && (
                   <>
-                    <Button size="sm" onClick={() => setStatus(selectedIds, "approved")} disabled={statusMutation.isPending}>
+                    <Button size="sm" onClick={() => setStatus(selectedIds, "approved")} disabled={busy || missingConsent}>
                       <Check className="mr-1" /> Approve
                     </Button>
-                    <Button size="sm" variant="outline" onClick={() => setStatus(selectedIds, "rejected")} disabled={statusMutation.isPending}>
+                    <Button size="sm" variant="outline" onClick={() => setStatus(selectedIds, "rejected")} disabled={busy}>
                       <X className="mr-1" /> Reject
                     </Button>
                   </>
                 )}
-                <Button size="sm" variant="outline" onClick={() => exportRows(all.filter((t) => selected.has(t.id)))}>
+                <Button size="sm" variant="outline" onClick={() => exportRows(activeSelection)}>
                   <Download className="mr-1" /> Export
                 </Button>
                 {isOwner && (
-                  <Button size="sm" variant="outline" className="text-destructive hover:bg-destructive-light hover:text-destructive" onClick={() => setDeleteIds(selectedIds)}>
+                  <Button size="sm" variant="outline" className="text-destructive hover:bg-destructive-light hover:text-destructive" disabled={busy} onClick={() => setDeleteIds(selectedIds)}>
                     <Trash2 className="mr-1" /> Delete
                   </Button>
                 )}
               </div>
+              {canEdit && missingConsent && <p className="w-full text-xs text-warning">Open any testimonial marked “Permission needed” to record consent before approving.</p>}
             </div>
           )}
 
           {visible.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-border px-6 py-16 text-center">
-              <h3 className="display text-2xl text-foreground">Nothing matches</h3>
+              <h3 className="display text-2xl text-foreground">
+                {tab === "pending" && !filtersActive ? "All caught up" : "Nothing matches"}
+              </h3>
               <p className="mt-2 text-sm text-muted-foreground">
-                {tab === "pending" && !search.trim() && typeFilter === "any"
-                  ? "You are all caught up. Nothing is waiting for review."
+                {tab === "pending" && !filtersActive
+                  ? "Nothing is waiting for review."
                   : "Try a different search or filter."}
               </p>
-              {filtersActive && (
+              {(filtersActive || tab !== "all") && (
                 <Button
                   variant="outline"
                   size="sm"
                   className="mt-5"
-                  onClick={() => {
-                    setSearch("");
-                    setTab("all");
-                    setTypeFilter("any");
-                  }}
+                  onClick={clearFilters}
                 >
                   Clear filters
                 </Button>
@@ -455,7 +436,7 @@ export default function Testimonials() {
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
-              {visible.map((t) => (
+              {visible.slice(0, limit).map((t) => (
                 <TestimonialCard
                   key={t.id}
                   testimonial={t}
@@ -468,7 +449,8 @@ export default function Testimonials() {
                       return next;
                     })
                   }
-                  onOpen={(id) => navigate(`/dashboard/testimonials/${id}`)}
+                  onOpen={(id) => navigate(openPath(id))}
+                  busy={busy}
                   onStatus={(id, status) => setStatus([id], status)}
                   onFeature={setFeatured}
                   onEdit={setEditId}
@@ -480,10 +462,12 @@ export default function Testimonials() {
             </div>
           )}
 
-          {all.length >= TESTIMONIAL_PAGE_LIMIT && (
-            <p className="mt-6 text-center text-xs text-muted-foreground">
-              Showing your newest {TESTIMONIAL_PAGE_LIMIT.toLocaleString()} testimonials.
-            </p>
+          {visible.length > limit && (
+            <div className="mt-6 text-center">
+              <Button variant="outline" onClick={() => setLimit((value) => value + PAGE_SIZE)}>
+                Show {Math.min(PAGE_SIZE, visible.length - limit)} more
+              </Button>
+            </div>
           )}
         </>
       )}
@@ -491,7 +475,15 @@ export default function Testimonials() {
       <TestimonialDrawer
         testimonial={openTestimonial}
         open={!!openTestimonial}
-        onClose={() => navigate("/dashboard/testimonials")}
+        busy={busy}
+        position={openIndex >= 0 ? openIndex + 1 : 0}
+        total={visible.length}
+        inQueue={tab === "pending" && openIndex >= 0}
+        onStep={(step) => {
+          const target = visible[openIndex + step];
+          if (target) navigate(openPath(target.id), { replace: true });
+        }}
+        onClose={() => navigate(listPath, { replace: true })}
         onStatus={(id, status) => setStatus([id], status)}
         onFeature={setFeatured}
         onEdit={setEditId}
@@ -502,7 +494,7 @@ export default function Testimonials() {
 
       <TestimonialFormDialog open={addOpen} onOpenChange={setAddOpen} />
       <TestimonialFormDialog open={!!editTestimonial} onOpenChange={(open) => !open && setEditId(null)} testimonial={editTestimonial} />
-      <ImportDialog open={importOpen} onOpenChange={setImportOpen} />
+      <ImportDialog existing={all} open={importOpen} onOpenChange={setImportOpen} />
 
       <AlertDialog open={deleteIds.length > 0} onOpenChange={(open) => !open && setDeleteIds([])}>
         <AlertDialogContent>

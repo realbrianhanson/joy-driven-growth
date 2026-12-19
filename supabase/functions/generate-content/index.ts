@@ -70,6 +70,7 @@ Deno.serve(async (req) => {
         .select("owner_user_id")
         .eq("owner_user_id", requestedOwner)
         .eq("member_user_id", callerId)
+        .eq("role", "admin")
         .maybeSingle();
       if (!member) return json({ error: "forbidden" }, 403);
       ownerId = requestedOwner;
@@ -88,7 +89,8 @@ Deno.serve(async (req) => {
       .select("id, content, rating, author_name, author_title, author_company, display_preference")
       .in("id", ids)
       .eq("user_id", ownerId)
-      .eq("status", "approved");
+      .eq("status", "approved")
+      .eq("consent_given", true);
     if (rowsError) {
       console.error("generate-content load error:", rowsError);
       return json({ error: "load_failed" }, 500);
@@ -101,8 +103,8 @@ Deno.serve(async (req) => {
       .filter((row): row is NonNullable<typeof row> => !!row && typeof row.content === "string" && row.content.trim().length > 0)
       .map((row) => ({
         name: maskName(row.author_name, row.display_preference),
-        title: row.display_preference === "anonymous" ? null : (row.author_title?.trim() || null),
-        company: row.author_company?.trim() || null,
+        title: row.display_preference !== "full" ? null : (row.author_title?.trim() || null),
+        company: row.display_preference !== "full" ? null : (row.author_company?.trim() || null),
         content: String(row.content).trim().slice(0, 6000),
         rating: typeof row.rating === "number" && row.rating >= 1 && row.rating <= 5 ? row.rating : null,
       }));

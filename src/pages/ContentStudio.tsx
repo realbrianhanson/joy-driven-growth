@@ -14,7 +14,7 @@ import {
   PenLine,
   RefreshCw,
   Search,
-  ShieldAlert,
+  ArrowDown,
   Twitter,
   type LucideIcon,
 } from "lucide-react";
@@ -22,12 +22,14 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ContentRenderer, CopyContentButton } from "@/components/content/ContentRenderer";
+import { QuoteEditor } from "@/components/content/QuoteEditor";
 import { PageContainer, PageHeader } from "@/components/shared/PageHeader";
 import { PersonAvatar } from "@/components/shared/PersonAvatar";
 import { EmptyState, ErrorState } from "@/components/shared/States";
 import { Stars } from "@/components/shared/Stars";
 import { useApprovedTestimonials } from "@/components/shared/TestimonialPicker";
 import { supabase } from "@/integrations/supabase/client";
+import type { Json } from "@/integrations/supabase/types";
 import { useWorkspace } from "@/hooks/use-workspace";
 import { CONTENT_FORMATS, type ContentKind, contentErrorMessage, flattenContent } from "@/lib/content";
 import { readFunctionErrorCode } from "@/lib/form-config";
@@ -44,8 +46,10 @@ const FORMAT_ICONS: Record<ContentKind, LucideIcon> = {
 };
 
 const MAX_VERSIONS = 3;
+const FORMATS = [...CONTENT_FORMATS].sort((a, b) => Number(b.id === "quote") - Number(a.id === "quote"));
 
 interface Version {
+  source: string;
   kind: ContentKind;
   data: unknown;
   /** Numbers in the draft that are not in the testimonial. */
@@ -70,28 +74,38 @@ function StepTitle({ step, children }: { step: number; children: string }) {
  * owner reads it before it goes anywhere.
  */
 export default function ContentStudio() {
-  const { workspaceOwnerId } = useWorkspace();
+  const { workspaceOwnerId, canEdit, isLoading: workspaceLoading } = useWorkspace();
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
-  const { approved, isLoading, error } = useApprovedTestimonials();
+  const { approved, isLoading, error, refetch } = useApprovedTestimonials();
 
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(searchParams.get("testimonial"));
-  const [kind, setKind] = useState<ContentKind | null>(null);
+  const [kind, setKind] = useState<ContentKind>("quote");
   const [versions, setVersions] = useState<Version[]>([]);
   const [active, setActive] = useState(0);
   const [isGenerating, setIsGenerating] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const draftRef = useRef<HTMLElement>(null);
 
-  const withText = useMemo(() => approved.filter((t) => (t.content ?? "").trim().length > 0), [approved]);
-  const withoutText = approved.length - withText.length;
-  const selected = useMemo(() => withText.find((t) => t.id === selectedId) ?? null, [withText, selectedId]);
+  const withText = useMemo(() => approved.filter((t) => t.consent_given && t.content?.trim()), [approved]);
+  const withoutText = approved.filter((t) => t.consent_given && !t.content?.trim()).length;
+  // Keep the selected testimonial fixed if a new one arrives while editing.
+  const firstId = withText[0]?.id;
+  useEffect(() => {
+    if (selectedId === null && firstId) setSelectedId(firstId);
+  }, [firstId, selectedId]);
+  const selected = withText.find((t) => t.id === (selectedId ?? firstId));
+  const sourceKey = JSON.stringify([selected?.id, selected?.updated_at, selected?.display_preference]);
+  const anonymous = selected?.display_preference === "anonymous";
+  const lockedToQuote = !canEdit || (anonymous && !!selected?.author_company);
+  const showQuote = kind === "quote" || lockedToQuote;
+  const scrollToDraft = () => draftRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
 
   const visible = useMemo(() => {
     const query = search.trim().toLowerCase();
     if (!query) return withText;
-    return withText.filter((t) => [t.author_name, t.author_company, t.content].filter(Boolean).join(" ").toLowerCase().includes(query));
+    return withText.filter((t) => [maskName(t.author_name, t.display_preference), t.display_preference !== "anonymous" && t.author_company, t.content].filter(Boolean).join(" ").toLowerCase().includes(query));
   }, [withText, search]);
 
   // A new testimonial or format starts a fresh set of drafts.
@@ -99,18 +113,18 @@ export default function ContentStudio() {
     setVersions([]);
     setActive(0);
     setFailure(null);
-  }, [selectedId, kind]);
+  }, [sourceKey, kind]);
 
-  const current = versions[active] ?? null;
+  const current = versions[active]?.source === sourceKey && versions[active]?.kind === kind ? versions[active] : null;
   const format = CONTENT_FORMATS.find((f) => f.id === kind) ?? null;
 
   const generate = async () => {
-    if (!selected || !format || !workspaceOwnerId || isGenerating) return;
+    if (showQuote || !selected || !format || !workspaceOwnerId || isGenerating) return;
     setIsGenerating(true);
     setFailure(null);
     // On a phone the draft panel sits below the two steps. Bring it into view.
     if (window.matchMedia("(max-width: 1023px)").matches) {
-      requestAnimationFrame(() => draftRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+      requestAnimationFrame(scrollToDraft);
     }
 
     try {
@@ -124,7 +138,7 @@ export default function ContentStudio() {
             {
               id: selected.id,
               name: maskName(selected.author_name, selected.display_preference),
-              company: selected.author_company ?? "",
+              company: anonymous ? "" : selected.author_company ?? "",
               content: selected.content ?? "",
               rating: selected.rating ?? null,
             },
@@ -135,7 +149,7 @@ export default function ContentStudio() {
       if (invokeError) throw invokeError;
 
       const result = data as { content?: unknown; error?: string; checks?: { unverified_numbers?: string[] } } | null;
-      if (result?.error || !result?.content) {
+      if (result?.error || !result?.content || !flattenContent(format.id, result.content).trim()) {
         setFailure(contentErrorMessage(result?.error));
         return;
       }
@@ -145,13 +159,18 @@ export default function ContentStudio() {
         testimonial_ids: [selected.id],
         type: format.dbType,
         content: flattenContent(format.id, result.content),
-        metadata: { structured: result.content, contentTypeKey: format.id } as never,
+        metadata: {
+          structured: result.content, contentTypeKey: format.id,
+          attribution: maskName(selected.author_name, selected.display_preference),
+          unverified: result.checks?.unverified_numbers ?? [],
+        } as Json,
       });
       if (saveError) console.error("Saving the draft failed:", saveError);
       else void queryClient.invalidateQueries({ queryKey: ["generated-content"] });
 
       const version: Version = {
         kind: format.id,
+        source: sourceKey,
         data: result.content,
         unverified: result.checks?.unverified_numbers ?? [],
         saved: !saveError,
@@ -181,14 +200,14 @@ export default function ContentStudio() {
   return (
     <PageContainer>
       <PageHeader
-        title="Content"
-        description="Turn one testimonial into a post, an email, a case study or a quote image. AI writes the draft from your client's own words."
+        title="Content studio"
+        description="Design a quote graphic or draft a post, email or case study from a client’s own words."
         actions={libraryButton}
       />
 
       {error ? (
-        <ErrorState error={error} onRetry={() => window.location.reload()} />
-      ) : isLoading ? (
+        <ErrorState error={error} onRetry={() => void refetch()} />
+      ) : isLoading || workspaceLoading ? (
         <div className="grid gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]" role="status" aria-label="Loading">
           <Skeleton className="h-96 rounded-2xl" />
           <Skeleton className="h-96 rounded-2xl" />
@@ -200,7 +219,7 @@ export default function ContentStudio() {
           description={
             approved.length > 0
               ? "Your approved testimonials are recordings with no written text. Content is written from text, so add or collect a written one."
-              : "Content is written from testimonials you have approved. Approve one, then come back here."
+              : "Choose a written testimonial with permission to share, then approve it to unlock the studio."
           }
           actions={
             <Button asChild>
@@ -210,7 +229,7 @@ export default function ContentStudio() {
         />
       ) : (
         <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
-          <div className="space-y-6">
+          <div className="min-w-0 space-y-5">
             <section className="rounded-2xl border border-border bg-card p-5" aria-labelledby="content-step-1">
               <div id="content-step-1">
                 <StepTitle step={1}>Pick a testimonial</StepTitle>
@@ -228,28 +247,30 @@ export default function ContentStudio() {
                   />
                 </div>
               )}
-              <ul role="radiogroup" aria-label="Approved testimonials" className="max-h-[22rem] space-y-2 overflow-y-auto pr-1 scrollbar-thin">
+              <ul role="radiogroup" aria-label="Approved testimonials" className="max-h-[14rem] sm:max-h-[18rem] space-y-2 overflow-y-auto pr-1 scrollbar-thin">
                 {visible.map((t) => {
-                  const isSelected = t.id === selectedId;
+                  const isSelected = t.id === selected?.id;
+                  const label = maskName(t.author_name, t.display_preference);
                   return (
                     <li key={t.id}>
                       <button
                         type="button"
                         role="radio"
                         aria-checked={isSelected}
+                        disabled={isGenerating}
                         onClick={() => setSelectedId(t.id)}
                         className={cn(
                           "flex w-full items-start gap-3 rounded-xl border px-3.5 py-3 text-left transition-colors",
                           isSelected ? "border-foreground bg-muted/40" : "border-border hover:border-border-hover",
                         )}
                       >
-                        <PersonAvatar name={t.author_name} src={t.author_avatar} size="sm" />
+                        <PersonAvatar name={label} src={t.display_preference === "anonymous" ? null : t.author_avatar} size="sm" />
                         <span className="min-w-0 flex-1">
                           <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                            <span className="text-sm font-medium text-foreground">{t.author_name}</span>
+                            <span className="break-all text-sm font-medium text-foreground">{label}</span>
                             <Stars rating={t.rating} size="xs" />
                           </span>
-                          <span className="line-clamp-2 block text-sm text-muted-foreground">{t.content}</span>
+                          <span className="line-clamp-2 text-sm text-muted-foreground [overflow-wrap:anywhere]">{t.content}</span>
                         </span>
                         {isSelected && (
                           <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-foreground">
@@ -273,19 +294,21 @@ export default function ContentStudio() {
               <div id="content-step-2">
                 <StepTitle step={2}>Pick a format</StepTitle>
               </div>
-              <div role="radiogroup" aria-label="Format" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {CONTENT_FORMATS.map((option) => {
+              <div role="radiogroup" aria-label="Format" className="grid grid-cols-2 gap-2">
+                {FORMATS.filter((option) => !lockedToQuote || option.id === "quote").map((option) => {
                   const Icon = FORMAT_ICONS[option.id];
-                  const isSelected = kind === option.id;
+                  const isSelected = showQuote ? option.id === "quote" : kind === option.id;
                   return (
                     <button
                       key={option.id}
                       type="button"
                       role="radio"
                       aria-checked={isSelected}
+                      disabled={isGenerating}
                       onClick={() => setKind(option.id)}
                       className={cn(
-                        "flex items-start gap-3 rounded-xl border px-3.5 py-3 text-left transition-colors",
+                        "flex flex-col items-start gap-2 rounded-xl border p-3 text-left transition-colors sm:flex-row lg:flex-col xl:flex-row",
+                        option.id === "quote" && "col-span-2 flex-row lg:flex-row",
                         isSelected ? "border-foreground bg-muted/40" : "border-border hover:border-border-hover",
                       )}
                     >
@@ -299,32 +322,41 @@ export default function ContentStudio() {
                       </span>
                       <span className="min-w-0">
                         <span className="block text-sm font-medium text-foreground">{option.title}</span>
-                        <span className="block text-xs text-muted-foreground">{option.description}</span>
+                        <span className="hidden text-xs text-muted-foreground sm:block">{option.id === "quote" ? "Download a square, portrait or story" : option.description}</span>
                       </span>
                     </button>
                   );
                 })}
               </div>
 
-              <Button className="mt-5 w-full" size="lg" disabled={!selected || !kind || isGenerating} onClick={generate}>
-                {isGenerating ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <PenLine className="mr-2 h-4 w-4" />}
-                {isGenerating ? "Writing your draft" : versions.length > 0 ? "Write another version" : "Write the draft"}
-              </Button>
-              {(!selected || !kind) && (
-                <p className="mt-2 text-center text-xs text-muted-foreground">
-                  {!selected ? "Pick a testimonial to start." : "Pick a format to continue."}
-                </p>
+              {showQuote ? (
+                <>
+                  {lockedToQuote && <p className="mt-3 text-sm text-muted-foreground">{!canEdit ? "Only editors can save graphics and generate drafts." : "This anonymous response has private company details. Only the quote graphic is available."}</p>}
+                  <Button className="mt-4 w-full lg:hidden" variant="outline" disabled={!selected} onClick={scrollToDraft}>
+                    View graphic <ArrowDown />
+                  </Button>
+                </>
+              ) : (
+                <Button className="mt-5 w-full" size="lg" disabled={!selected || isGenerating} onClick={generate}>
+                  {isGenerating ? <Loader2 className="animate-spin" /> : <PenLine />}
+                  {isGenerating ? "Writing your draft" : current ? "Write another version" : "Write the draft"}
+                </Button>
+              )}
+              {!selected && (
+                <p className="mt-2 text-center text-sm text-muted-foreground">Pick an approved testimonial with permission to share.</p>
               )}
             </section>
           </div>
 
           <section
             ref={draftRef}
-            className="scroll-mt-20 rounded-2xl border border-border bg-card p-5 sm:p-6 lg:sticky lg:top-6"
+            className="min-w-0 scroll-mt-20 rounded-2xl border border-border bg-card p-4 [overflow-wrap:anywhere] sm:p-6"
             aria-live="polite"
             aria-label="Draft"
           >
-            {isGenerating ? (
+            {showQuote && selected ? (
+              <QuoteEditor key={selected.id + selected.content} source={selected} />
+            ) : isGenerating ? (
               <div role="status" className="space-y-3 py-2">
                 <p className="text-sm font-medium text-foreground">Writing your draft. This takes about 10 seconds.</p>
                 <Skeleton className="h-5 w-2/3" />
@@ -383,13 +415,6 @@ export default function ContentStudio() {
                   </div>
                 )}
 
-                {!selected.consent_given && (
-                  <div className="flex items-start gap-2.5 rounded-xl border border-border bg-muted/40 px-4 py-3 text-sm text-foreground">
-                    <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
-                    <p>There is no permission on record for this testimonial. Ask {selected.author_name.split(/\s+/)[0]} before you publish their words.</p>
-                  </div>
-                )}
-
                 <ContentRenderer kind={current.kind} data={current.data} />
 
                 <details className="group rounded-xl border border-border px-4 py-3">
@@ -399,7 +424,7 @@ export default function ContentStudio() {
                   </summary>
                   <p className="quote mt-3 whitespace-pre-wrap text-base text-foreground">{selected.content}</p>
                   <p className="mt-2 text-sm text-muted-foreground">
-                    {[maskName(selected.author_name, selected.display_preference), roleLine(selected.author_title, selected.author_company)]
+                    {[maskName(selected.author_name, selected.display_preference), !anonymous && roleLine(selected.author_title, selected.author_company)]
                       .filter(Boolean)
                       .join(", ")}
                   </p>
@@ -416,7 +441,7 @@ export default function ContentStudio() {
                 </div>
                 <h2 className="display text-2xl text-foreground">Your draft shows up here</h2>
                 <p className="mt-2 max-w-sm text-sm text-muted-foreground">
-                  Pick a testimonial and a format. Each draft is saved to your library, and the last {MAX_VERSIONS} versions stay here so you can compare them.
+                  {selected ? "Choose Write the draft to generate a first version. Review it against the original before sharing." : "Choose a testimonial to start."}
                 </p>
               </div>
             )}

@@ -23,6 +23,7 @@ import { ErrorState } from "@/components/shared/States";
 import { supabase } from "@/integrations/supabase/client";
 import { useWorkspace } from "@/hooks/use-workspace";
 import { formatDate } from "@/lib/format";
+import { requireChanged } from "@/lib/writes";
 import { cn } from "@/lib/utils";
 
 async function sha256Hex(input: string): Promise<string> {
@@ -62,10 +63,13 @@ const FIELDS: { name: string; note: string }[] = [
   { name: "author_email", note: "Optional." },
   { name: "author_title", note: "Optional. The client's job title." },
   { name: "author_company", note: "Optional." },
+  { name: "consent_given", note: "Set to true only with recorded permission. Otherwise the story stays private until permission is recorded." },
+  { name: "consent_text", note: "The statement the client accepted." },
+  { name: "display_preference", note: "Use full, first_initial, or anonymous for public attribution." },
 ];
 
 export default function SettingsApi() {
-  const { workspaceOwnerId } = useWorkspace();
+  const { workspaceOwnerId, isOwner } = useWorkspace();
   const queryClient = useQueryClient();
   const [name, setName] = useState("");
   const [creating, setCreating] = useState(false);
@@ -74,7 +78,7 @@ export default function SettingsApi() {
 
   const keys = useQuery({
     queryKey: ["api-keys", workspaceOwnerId],
-    enabled: !!workspaceOwnerId,
+    enabled: !!workspaceOwnerId && isOwner,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("api_keys")
@@ -113,8 +117,9 @@ export default function SettingsApi() {
 
   const revoke = useMutation({
     mutationFn: async (id: string) => {
-      const { error } = await supabase.from("api_keys").update({ revoked_at: new Date().toISOString() }).eq("id", id);
+      const { error, count } = await supabase.from("api_keys").update({ revoked_at: new Date().toISOString() }, { count: "exact" }).eq("user_id", workspaceOwnerId!).eq("id", id);
       if (error) throw error;
+      requireChanged(count);
     },
     onSuccess: () => {
       toast.success("Key turned off");
@@ -122,6 +127,8 @@ export default function SettingsApi() {
     },
     onError: () => toast.error("The key was not turned off. Try again."),
   });
+
+  if (!isOwner) return <SettingsLayout><p className="rounded-xl border bg-card p-6">Only the workspace owner can create or revoke API keys.</p></SettingsLayout>;
 
   const endpoint = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/submit-testimonial`;
   const example = `curl -X POST ${endpoint} \\

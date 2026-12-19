@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
-import { ArrowLeft, Check, ExternalLink, Loader2, Moon, Sun, SunMoon } from "lucide-react";
+import { ArrowLeft, Eye, Check, ExternalLink, Loader2, Moon, Sun, SunMoon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -10,9 +10,11 @@ import { Switch } from "@/components/ui/switch";
 import { PageContainer } from "@/components/shared/PageHeader";
 import { ErrorState } from "@/components/shared/States";
 import { CopyButton } from "@/components/shared/CopyButton";
-import { ScaledPreview } from "@/components/shared/ScaledPreview";
+import { ShowcasePreview } from "@/components/shared/ShowcasePreview";
+import { useWorkspace } from "@/hooks/use-workspace";
 import { TestimonialPicker, useApprovedTestimonials } from "@/components/shared/TestimonialPicker";
-import { normalizeWidgetLayout, WidgetRenderer, type WidgetLayout, type WidgetTheme } from "@/components/shared/WidgetRenderer";
+import { normalizeWidgetLayout, type WidgetLayout, type WidgetTheme } from "@/components/shared/WidgetRenderer";
+import { WidgetDisplay } from "@/components/shared/WidgetDisplay";
 import { useCreateWidget, useUpdateWidget, useWidget } from "@/hooks/use-widgets";
 import { WIDGET_LAYOUTS, widgetEmbedCode } from "@/lib/widgets";
 import { PUBLIC_APP_URL } from "@/lib/config";
@@ -58,12 +60,19 @@ const DEFAULTS: WidgetState = {
 
 export default function WidgetBuilder() {
   const { id } = useParams();
+  const { canEdit } = useWorkspace();
+  if (!canEdit) return <Navigate to="/dashboard/widgets" replace />;
+  return <WidgetEditor key={id} />;
+}
+
+function WidgetEditor() {
+  const { id } = useParams();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const isNew = !id || id === "new";
 
   const { data: existing, isLoading, error, refetch } = useWidget(isNew ? "" : (id ?? ""));
-  const { approved, isLoading: loadingTestimonials, resolve } = useApprovedTestimonials();
+  const { approved, isLoading: loadingTestimonials, resolve, error: selectionError, refetch: retrySelection } = useApprovedTestimonials();
   const createMutation = useCreateWidget();
   const updateMutation = useUpdateWidget();
 
@@ -72,7 +81,7 @@ export default function WidgetBuilder() {
     layout: normalizeWidgetLayout(searchParams.get("type") ?? "carousel"),
   }));
   const [initialized, setInitialized] = useState(isNew);
-  const [savedSnapshot, setSavedSnapshot] = useState<string | null>(isNew ? "" : null);
+  const [savedSnapshot, setSavedSnapshot] = useState<string | null>(() => isNew ? JSON.stringify(state) : null);
   const [justCreated] = useState(searchParams.get("created") === "1");
   const [previewDark, setPreviewDark] = useState(false);
 
@@ -80,6 +89,16 @@ export default function WidgetBuilder() {
   const snapshot = useMemo(() => JSON.stringify(state), [state]);
   const dirty = initialized && savedSnapshot !== null && snapshot !== savedSnapshot;
   const isSaving = createMutation.isPending || updateMutation.isPending;
+
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
 
   useEffect(() => {
     document.title = `${isNew ? "New widget" : "Edit widget"} | Happy Client`;
@@ -107,14 +126,19 @@ export default function WidgetBuilder() {
     setPreviewDark(loaded.theme === "dark");
   }, [existing, initialized]);
 
-  const previewTestimonials = useMemo(() => resolve(state.testimonialIds), [resolve, state.testimonialIds]);
+  const previewTestimonials = useMemo(() => {
+    const available = resolve(state.testimonialIds);
+    return state.layout === "single" ? available.slice(0, 1) : available;
+  }, [resolve, state.testimonialIds, state.layout]);
+
+  const selectedIds = previewTestimonials.map(({ id }) => id);
 
   const handleSave = () => {
     if (!state.name.trim()) {
       toast.error("Give the widget a name, like Homepage or Pricing page.");
       return;
     }
-    if (state.testimonialIds.length === 0) {
+    if (state.active && selectedIds.length === 0) {
       toast.error("Pick at least one testimonial to show.");
       return;
     }
@@ -125,7 +149,7 @@ export default function WidgetBuilder() {
       auto_rotate: state.autoRotate,
       show_rating: state.showRating,
       show_date: state.showDate,
-      testimonial_ids: state.testimonialIds,
+      testimonial_ids: selectedIds,
       is_active: state.active,
     };
     if (isNew) {
@@ -141,7 +165,9 @@ export default function WidgetBuilder() {
         { id: id!, ...payload },
         {
           onSuccess: () => {
-            setSavedSnapshot(snapshot);
+            const saved = { ...state, testimonialIds: selectedIds };
+            setSavedSnapshot(JSON.stringify(saved));
+            setState((current) => current === state ? saved : current);
             toast.success("Widget saved", { description: "Your website shows the change the next time the page loads." });
           },
           onError: () => toast.error("The widget did not save. Try again."),
@@ -151,7 +177,7 @@ export default function WidgetBuilder() {
   };
 
   const goBack = () => {
-    if (dirty && !isNew && !window.confirm("You have changes that are not saved. Leave without saving?")) return;
+    if (dirty && !window.confirm("You have changes that are not saved. Leave without saving?")) return;
     navigate("/dashboard/widgets");
   };
 
@@ -184,7 +210,7 @@ export default function WidgetBuilder() {
 
   return (
     <div>
-      <div className="sticky top-14 z-30 border-b border-border bg-card/95 backdrop-blur md:top-0">
+      <div className="sticky top-16 z-30 border-b border-border bg-card/95 backdrop-blur lg:top-0">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 sm:px-6">
           <Button variant="ghost" size="sm" onClick={goBack} className="-ml-2">
             <ArrowLeft className="mr-1" /> Widgets
@@ -194,24 +220,28 @@ export default function WidgetBuilder() {
             id="widget-name"
             value={state.name}
             onChange={(e) => set("name", e.target.value)}
-            placeholder="Name this widget, like Homepage"
+            placeholder="Name this widget"
             maxLength={80}
             autoFocus={isNew}
-            className="h-9 min-w-0 flex-1 border-transparent bg-transparent px-2 text-base font-semibold hover:border-input focus-visible:bg-card sm:max-w-sm"
+            className="h-10 min-w-[9rem] flex-1 bg-card px-3 text-base font-semibold hover:border-input focus-visible:bg-card sm:max-w-sm"
           />
-          <div className="ml-auto flex items-center gap-3">
-            <label className="flex items-center gap-2 text-sm text-foreground">
-              <Switch checked={state.active} onCheckedChange={(v) => set("active", v)} />
-              <span className="hidden sm:inline">{state.active ? "Showing" : "Hidden"}</span>
+          <div className="ml-auto flex w-full flex-wrap items-center justify-end gap-1.5 sm:w-auto sm:gap-2">
+            <Button type="button" variant="ghost" size="icon" className="mr-auto w-9 lg:hidden" aria-label="Jump to preview"
+              onClick={() => document.getElementById("design-preview")?.scrollIntoView({ block: "start" })}>
+              <Eye />
+            </Button>
+            <label className="flex items-center gap-1 text-sm text-foreground sm:gap-2">
+              <Switch aria-label="Show widget on your website" checked={state.active} onCheckedChange={(v) => set("active", v)} />
+              <span className="text-xs sm:text-sm">{state.active ? "Live" : "Off"}</span>
             </label>
-            {!isNew && (
-              <Button asChild variant="outline" size="sm">
-                <a href={`${PUBLIC_APP_URL}/embed/widget/${id}`} target="_blank" rel="noopener noreferrer">
-                  Open <ExternalLink className="ml-1.5" />
+            {!isNew && !!existing?.is_active && (
+              <Button asChild variant="outline" size="sm" className="px-2 sm:px-3">
+                <a aria-label="Open widget" href={`${PUBLIC_APP_URL}/embed/widget/${id}`} target="_blank" rel="noopener noreferrer">
+                  <span className="hidden sm:inline">Open</span> <ExternalLink />
                 </a>
               </Button>
             )}
-            <Button size="sm" onClick={handleSave} disabled={isSaving || (!isNew && !dirty)}>
+            <Button size="sm" onClick={handleSave} disabled={isSaving || loadingTestimonials || !!selectionError || (!isNew && !dirty)}>
               {isSaving && <Loader2 className="mr-1.5 animate-spin" />}
               {isNew ? "Save and get code" : dirty ? "Save changes" : "Saved"}
             </Button>
@@ -220,10 +250,11 @@ export default function WidgetBuilder() {
       </div>
 
       <div className="mx-auto grid max-w-7xl gap-6 px-4 py-6 sm:px-6 lg:grid-cols-12">
-        <div className="space-y-5 lg:col-span-5">
+        <div className="min-w-0 space-y-5 lg:col-span-5">
           {!isNew && (
             <section className={cn("rounded-2xl border p-5 shadow-subtle sm:p-6", justCreated ? "border-gold bg-gold-light/40" : "border-border bg-card")}>
-              <h2 className="text-base font-semibold text-foreground">{justCreated ? "Your widget is ready. Add it to your website." : "Add it to your website"}</h2>
+              <h2 className="text-base font-semibold text-foreground">{justCreated && existing?.is_active ? "Your widget is ready. Add it to your website." : "Add it to your website"}</h2>
+              {!existing?.is_active && <p className="mt-2 text-sm text-warning">This widget is hidden. Turn it on and save to show it on your site.</p>}
               <ol className="mt-3 space-y-1.5 text-sm text-muted-foreground">
                 <li>1. Copy this code.</li>
                 <li>2. Paste it into your page where the testimonials should appear. Look for a block named Custom code, Embed or HTML.</li>
@@ -239,7 +270,7 @@ export default function WidgetBuilder() {
           )}
 
           <Panel title="Layout">
-            <div className="grid gap-2 sm:grid-cols-3" role="radiogroup" aria-label="Layout">
+            <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-1 xl:grid-cols-3" role="radiogroup" aria-label="Layout">
               {(Object.keys(WIDGET_LAYOUTS) as WidgetLayout[]).map((key) => {
                 const layout = WIDGET_LAYOUTS[key];
                 const selected = state.layout === key;
@@ -252,7 +283,7 @@ export default function WidgetBuilder() {
                     onClick={() => set("layout", key)}
                     className={cn(
                       "relative rounded-xl border px-3 py-3.5 text-left transition-colors",
-                      selected ? "border-foreground bg-muted/40 ring-1 ring-foreground" : "border-border hover:border-border-hover",
+                      selected ? "border-primary bg-primary-light ring-1 ring-primary" : "border-border hover:border-border-hover",
                     )}
                   >
                     {selected && <Check className="absolute right-2.5 top-2.5 h-4 w-4 text-foreground" strokeWidth={2.5} />}
@@ -265,15 +296,29 @@ export default function WidgetBuilder() {
             </div>
           </Panel>
 
-          <Panel title="Testimonials" description="Only approved testimonials can go on your website.">
-            <TestimonialPicker approved={approved} isLoading={loadingTestimonials} selected={state.testimonialIds} onChange={(ids) => set("testimonialIds", ids)} />
+          <Panel title="Testimonials" description="Choose approved stories with permission to publish.">
+            {selectionError ? (
+              <ErrorState title="Testimonials did not load" onRetry={() => void retrySelection()} />
+            ) : (
+              <>
+                {!loadingTestimonials && selectedIds.length < state.testimonialIds.length && (
+                  <p className="rounded-xl bg-warning-light p-3 text-sm text-warning" role="status">
+                    {state.layout === "single" && selectedIds.length === 1
+                      ? "A single quote keeps only the first selection. Choose a different one below or switch layouts to keep the full set."
+                      : "Some selections are no longer available. Only approved testimonials with permission will be saved."}
+                  </p>
+                )}
+                <TestimonialPicker approved={approved} isLoading={loadingTestimonials} selected={selectedIds}
+                  single={state.layout === "single"} onChange={(ids) => set("testimonialIds", ids)} />
+              </>
+            )}
           </Panel>
 
           <Panel title="Options">
             <div className="space-y-4">
               <div>
-                <Label>Colours</Label>
-                <div className="mt-1.5 grid grid-cols-3 gap-2" role="radiogroup" aria-label="Colours">
+                <Label>Colors</Label>
+                <div className="mt-1.5 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3" role="radiogroup" aria-label="Colors">
                   {THEMES.map((theme) => {
                     const selected = state.theme === theme.value;
                     return (
@@ -321,50 +366,35 @@ export default function WidgetBuilder() {
           </Panel>
         </div>
 
-        <aside className="lg:col-span-7" aria-label="Preview">
-          <div className="lg:sticky lg:top-20">
-            <div className="mb-2 flex items-center justify-between gap-3">
-              <p className="eyebrow">Preview</p>
-              {state.theme === "auto" && (
-                <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                  Preview on a dark page
-                  <Switch checked={previewDark} onCheckedChange={setPreviewDark} />
-                </label>
-              )}
-            </div>
-            <div
-              className="overflow-hidden rounded-2xl border border-border p-5 transition-colors sm:p-8"
-              style={{ backgroundColor: darkPreview ? "#0F0E0C" : "#FFFFFF" }}
-            >
-              {previewTestimonials.length === 0 ? (
-                <div className="flex min-h-[18rem] flex-col items-center justify-center text-center">
-                  <p className="display text-2xl" style={{ color: darkPreview ? "#F8F5EE" : "#1A1714" }}>
-                    Pick a testimonial
-                  </p>
-                  <p className="mt-2 max-w-xs text-sm" style={{ color: darkPreview ? "#A8A094" : "#635C54" }}>
-                    Tick one on the left and it appears here, exactly as your visitors will see it.
-                  </p>
-                </div>
-              ) : state.layout === "grid" ? (
-                <ScaledPreview designWidth={1100}>
-                  <WidgetRenderer layout="grid" testimonials={previewTestimonials} theme={darkPreview ? "dark" : "light"} showRating={state.showRating} showDate={state.showDate} />
-                </ScaledPreview>
-              ) : (
-                <WidgetRenderer
-                  layout={state.layout}
-                  testimonials={previewTestimonials}
-                  theme={darkPreview ? "dark" : "light"}
-                  showRating={state.showRating}
-                  showDate={state.showDate}
-                  autoRotate={false}
-                />
-              )}
-            </div>
-            <p className="mt-2 text-xs text-muted-foreground">
-              The background here stands in for your website. The widget itself has no background of its own.
-            </p>
+        <ShowcasePreview
+          title="Widget preview"
+          desktopWidth={state.layout === "grid" ? 1160 : 760}
+          description="The frame represents your website. The widget background is transparent."
+          controls={state.theme === "auto" && (
+            <label className="mb-2 flex items-center gap-2 text-sm text-muted-foreground">
+              Dark page
+              <Switch checked={previewDark} onCheckedChange={setPreviewDark} />
+            </label>
+          )}
+        >
+          <div className="p-4" style={{ backgroundColor: darkPreview ? "#0d2822" : "#faf9f4" }}>
+            {previewTestimonials.length === 0 ? (
+              <p className="flex min-h-52 items-center justify-center px-4 text-center text-lg"
+                style={{ color: darkPreview ? "white" : "#123129" }}>
+                Choose approved testimonials to preview your widget.
+              </p>
+            ) : (
+              <WidgetDisplay
+                layout={state.layout}
+                testimonials={previewTestimonials}
+                theme={darkPreview ? "dark" : "light"}
+                showRating={state.showRating}
+                showDate={state.showDate}
+                autoRotate={state.autoRotate}
+              />
+            )}
           </div>
-        </aside>
+        </ShowcasePreview>
       </div>
     </div>
   );

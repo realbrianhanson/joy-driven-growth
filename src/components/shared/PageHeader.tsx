@@ -11,12 +11,12 @@ interface PageHeaderProps {
 /** The one header every dashboard page uses, so titles and actions always line up. */
 export function PageHeader({ title, description, actions, className }: PageHeaderProps) {
   return (
-    <header className={cn("mb-8 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between", className)}>
+    <header className={cn("mb-8 flex flex-col gap-4 lg:flex-row lg:flex-wrap lg:items-end lg:justify-between", className)}>
       <div className="min-w-0">
         <h1 className="page-title">{title}</h1>
         {description && <p className="mt-1.5 text-sm text-muted-foreground">{description}</p>}
       </div>
-      {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
+      {actions && <div className="flex max-w-full flex-wrap items-center gap-2">{actions}</div>}
     </header>
   );
 }

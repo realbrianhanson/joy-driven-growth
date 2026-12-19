@@ -4,41 +4,41 @@
 
 /*
  * Happy Client design system.
- * Ivory paper, near-black ink, one gold accent. Instrument Serif for display,
+ * Ivory paper, evergreen ink, marigold accents. Instrument Serif for display,
  * Inter for everything you read or click. Every colour is an HSL token so the
  * whole app re-skins from this file.
  */
 @layer base {
   :root {
-    --background: 42 33% 96%;
-    --surface-subtle: 42 28% 93%;
-    --foreground: 30 12% 9%;
+    --background: 47 43% 97%;
+    --surface-subtle: 43 28% 94%;
+    --foreground: 166 54% 13%;
 
-    --card: 45 40% 99%;
-    --card-foreground: 30 12% 9%;
+    --card: 0 0% 100%;
+    --card-foreground: 166 54% 13%;
 
-    --popover: 45 40% 99%;
-    --popover-foreground: 30 12% 9%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 166 54% 13%;
 
-    /* Ink. Primary actions are near-black, never a bright brand colour. */
-    --primary: 30 12% 9%;
-    --primary-foreground: 42 40% 96%;
-    --primary-hover: 30 10% 20%;
-    --primary-light: 43 62% 91%;
+    /* Evergreen actions */
+    --primary: 164 64% 16%;
+    --primary-foreground: 48 50% 98%;
+    --primary-hover: 164 58% 23%;
+    --primary-light: 146 39% 92%;
 
-    --secondary: 42 24% 91%;
-    --secondary-foreground: 30 12% 12%;
+    --secondary: 143 21% 93%;
+    --secondary-foreground: 166 45% 16%;
 
-    --muted: 42 24% 92%;
-    --muted-foreground: 32 8% 36%;
+    --muted: 45 20% 93%;
+    --muted-foreground: 162 10% 34%;
 
-    --accent: 43 45% 90%;
-    --accent-foreground: 30 12% 9%;
+    --accent: 150 32% 92%;
+    --accent-foreground: 164 60% 16%;
 
     /* Gold. Stars, highlights, focus. gold-deep is the text-safe shade. */
-    --gold: 40 64% 46%;
-    --gold-deep: 37 72% 30%;
-    --gold-light: 43 70% 91%;
+    --gold: 40 96% 57%;
+    --gold-deep: 30 87% 30%;
+    --gold-light: 43 100% 90%;
 
     --destructive: 6 68% 42%;
     --destructive-foreground: 0 0% 100%;
@@ -50,22 +50,22 @@
     --warning: 30 82% 38%;
     --warning-light: 42 85% 92%;
 
-    --border: 40 18% 85%;
-    --border-subtle: 42 22% 90%;
-    --border-hover: 38 14% 68%;
-    --input: 40 16% 78%;
-    --ring: 40 64% 46%;
+    --border: 58 12% 85%;
+    --border-subtle: 52 18% 90%;
+    --border-hover: 153 10% 65%;
+    --input: 158 10% 73%;
+    --ring: 165 47% 36%;
 
-    --radius: 0.625rem;
+    --radius: 0.75rem;
 
-    --sidebar-background: 45 40% 99%;
-    --sidebar-foreground: 30 12% 12%;
-    --sidebar-primary: 30 12% 9%;
-    --sidebar-primary-foreground: 42 40% 96%;
-    --sidebar-accent: 43 62% 91%;
-    --sidebar-accent-foreground: 30 12% 9%;
-    --sidebar-border: 40 18% 85%;
-    --sidebar-ring: 40 64% 46%;
+    --sidebar-background: 48 50% 99%;
+    --sidebar-foreground: 166 54% 13%;
+    --sidebar-primary: 164 64% 16%;
+    --sidebar-primary-foreground: 48 50% 98%;
+    --sidebar-accent: 150 33% 92%;
+    --sidebar-accent-foreground: 164 60% 16%;
+    --sidebar-border: 52 18% 87%;
+    --sidebar-ring: 165 47% 36%;
   }
 
   * {
@@ -126,10 +126,10 @@
   }
 
   .page-title {
-    font-family: theme("fontFamily.display");
-    font-weight: 400;
-    letter-spacing: -0.01em;
-    line-height: 1.1;
+    font-family: theme("fontFamily.sans");
+    font-weight: 680;
+    letter-spacing: -0.045em;
+    line-height: 1.16;
     @apply text-[2rem] text-foreground;
   }
 

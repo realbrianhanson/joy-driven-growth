@@ -42,7 +42,7 @@ function Tile({ label, value, detail }: { label: string; value: ReactNode; detai
   return (
     <div className="rounded-2xl border border-border bg-card p-5 shadow-subtle">
       <p className="eyebrow">{label}</p>
-      <p className="display mt-3 text-[2.5rem] tabular-nums text-foreground">{value}</p>
+      <p className="mt-3 text-[clamp(1.45rem,3vw,2.1rem)] font-semibold tracking-tight tabular-nums text-foreground [overflow-wrap:anywhere]">{value}</p>
       {detail && <div className="mt-1.5 text-sm text-muted-foreground">{detail}</div>}
     </div>
   );
@@ -53,7 +53,7 @@ function Card({ title, description, action, children }: { title: string; descrip
     <section className="rounded-2xl border border-border bg-card p-5 shadow-subtle sm:p-6">
       <div className="mb-5 flex items-start justify-between gap-3">
         <div>
-          <h2 className="display text-[1.5rem] text-foreground">{title}</h2>
+          <h2 className="text-lg text-foreground">{title}</h2>
           {description && <p className="mt-0.5 text-sm text-muted-foreground">{description}</p>}
         </div>
         {action}
@@ -107,20 +107,26 @@ export default function Analytics() {
   }, []);
 
   // Six months of sales covers the longest range and the period before it.
-  const { data: sales } = useQuery({
+  const { data: sales, isLoading: loadingSales, error: salesError, refetch: retrySales } = useQuery({
     queryKey: ["analytics", "sales", workspaceOwnerId],
     enabled: !!workspaceOwnerId,
     queryFn: async () => {
       const since = new Date(Date.now() - 185 * 24 * 60 * 60 * 1000).toISOString();
-      const { data, error } = await supabase
-        .from("revenue_events")
-        .select("amount, attributed_at")
-        .eq("user_id", workspaceOwnerId!)
-        .gte("attributed_at", since)
-        .order("attributed_at", { ascending: true })
-        .limit(5000);
-      if (error) throw error;
-      return data ?? [];
+      const rows = [];
+      const size = 1000;
+      for (let offset = 0; ; offset += size) {
+        const { data, error } = await supabase
+          .from("revenue_events")
+          .select("amount, attributed_at")
+          .eq("user_id", workspaceOwnerId!)
+          .gte("attributed_at", since)
+          .order("attributed_at")
+          .order("id")
+          .range(offset, offset + size - 1);
+        if (error) throw error;
+        rows.push(...data);
+        if (data.length < size) return rows;
+      }
     },
   });
 
@@ -201,9 +207,9 @@ export default function Analytics() {
         }
       />
 
-      {error ? (
-        <ErrorState title="Your results did not load" error={error} onRetry={() => void refetch()} />
-      ) : isLoading ? (
+      {error || salesError ? (
+        <ErrorState title="Your results did not load" error={error || salesError} onRetry={() => { void refetch(); void retrySales(); }} />
+      ) : isLoading || loadingSales ? (
         <div className="space-y-6" role="status" aria-label="Loading results">
           <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
             {Array.from({ length: 4 }, (_, i) => (

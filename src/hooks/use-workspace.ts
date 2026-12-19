@@ -16,23 +16,20 @@ export type WorkspaceRole = "owner" | "admin" | "member";
 export const useWorkspace = () => {
   const { user } = useAuth();
 
-  const { data: teamOwnerId, isLoading } = useQuery({
+  const { data: teamOwnerId, isLoading: ownerLoading, isError } = useQuery({
     queryKey: ["workspace-owner", user?.id],
     enabled: !!user,
     queryFn: async (): Promise<string | null> => {
       const { data, error } = await supabase.rpc("get_my_team_owner");
-      if (error) {
-        console.error("get_my_team_owner error:", error);
-        return null;
-      }
+      if (error) throw error;
       return (data as string | null) ?? null;
     },
   });
 
-  const workspaceOwnerId = teamOwnerId ?? user?.id ?? null;
+  const workspaceOwnerId = ownerLoading || isError ? null : teamOwnerId ?? user?.id ?? null;
   const isTeamMember = !!teamOwnerId && teamOwnerId !== user?.id;
 
-  const { data: memberRole } = useQuery({
+  const { data: memberRole, isLoading: roleLoading } = useQuery({
     queryKey: ["workspace-role", user?.id, teamOwnerId],
     enabled: !!user && isTeamMember,
     staleTime: 5 * 60_000,
@@ -53,10 +50,11 @@ export const useWorkspace = () => {
   return {
     workspaceOwnerId,
     isTeamMember,
-    isOwner: !isTeamMember,
+    isOwner: !!workspaceOwnerId && !isTeamMember,
     role,
     /** False for a view-only team member. The database refuses their changes. */
-    canEdit: !isTeamMember || memberRole === undefined || role !== "member",
-    isLoading,
+    canEdit: !!workspaceOwnerId && !roleLoading && role !== "member",
+    isLoading: ownerLoading || roleLoading,
+    isError,
   };
 };

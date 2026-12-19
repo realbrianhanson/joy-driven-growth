@@ -214,7 +214,7 @@ export default function SettingsBilling() {
                 >
                   {plan.popular && (
                     <span className="absolute -top-2.5 left-5 rounded-full bg-foreground px-2.5 py-0.5 text-[0.6875rem] font-semibold text-background">
-                      Most chosen
+                      For growing teams
                     </span>
                   )}
                   <p className="text-sm font-medium text-muted-foreground">{plan.name}</p>

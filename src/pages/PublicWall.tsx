@@ -1,14 +1,14 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Star } from "lucide-react";
+import { Star, Video, PenLine, Mic, Search } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { LogoMark } from "@/components/shared/Logo";
 import { PublicNotice } from "@/components/shared/PublicNotice";
 import { DARK_QUOTE_THEME, LIGHT_QUOTE_THEME, QuoteCard, type PublicTestimonial, type QuoteTheme } from "@/components/shared/QuoteCard";
-import { readableTextColor, safeHex } from "@/lib/format";
+import { parseHex, safeHex } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 export interface WallData {
@@ -25,98 +25,139 @@ export interface WallData {
   testimonials: PublicTestimonial[];
 }
 
-const COLUMN_CLASSES: Record<number, string> = {
-  1: "columns-1",
-  2: "columns-1 md:columns-2",
-  3: "columns-1 md:columns-2 lg:columns-3",
-  4: "columns-1 sm:columns-2 lg:columns-3 xl:columns-4",
-  5: "columns-1 sm:columns-2 lg:columns-4 xl:columns-5",
-};
-
-const GRID_CLASSES: Record<number, string> = {
-  1: "grid-cols-1",
-  2: "grid-cols-1 md:grid-cols-2",
-  3: "grid-cols-1 md:grid-cols-2 lg:grid-cols-3",
-  4: "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4",
-  5: "grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5",
-};
+const FORMATS = [
+  { value: "all", label: "All", icon: null },
+  { value: "text", label: "Written", icon: PenLine },
+  { value: "video", label: "Video", icon: Video },
+  { value: "audio", label: "Audio", icon: Mic },
+] as const;
 
 interface WallViewProps {
   wall: WallData;
-  /** Inside the builder preview: no full-height page, no footer link. */
   preview?: boolean;
 }
 
-/** The wall itself. The public page and the builder preview both render this. */
+function wallInk(background: string) {
+  const [r, g, b] = parseHex(background)!.map((value) => {
+    const v = value / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  const brightness = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  if (brightness <= 0.179) return "#ffffff";
+  return brightness > 0.36 ? LIGHT_QUOTE_THEME.text : "#000000";
+}
+
+/** Use the same container-relative layout on public pages and inside either preview size. */
 export function WallView({ wall, preview }: WallViewProps) {
-  const background = safeHex(wall.background_color, "#F8F5EE");
-  const accent = safeHex(wall.accent_color, "#C0902A");
-  const onDark = readableTextColor(background) === "#ffffff";
-  const theme: QuoteTheme = { ...(onDark ? DARK_QUOTE_THEME : LIGHT_QUOTE_THEME), accent };
-  const text = onDark ? "#F8F5EE" : "#1A1714";
-  const muted = onDark ? "#B5AEA3" : "#635C54";
-  const columns = Math.max(1, Math.min(5, wall.columns ?? 3));
-  const layout = wall.layout === "grid" || wall.layout === "list" ? wall.layout : "masonry";
+  const background = safeHex(wall.background_color, "#f8f6ef");
+  const accent = safeHex(wall.accent_color, "#d99516");
+  const text = wallInk(background);
+  const theme: QuoteTheme = { ...(text === "#ffffff" ? DARK_QUOTE_THEME : LIGHT_QUOTE_THEME), accent };
+  const [filter, setFilter] = useState<(typeof FORMATS)[number]["value"]>("all");
+  const [search, setSearch] = useState("");
+  const [brokenLogo, setBrokenLogo] = useState<string>();
+  const { testimonials } = wall;
+  const options = FORMATS.filter(({ value }) => value === "all" || testimonials.some((t) => t.type === value));
+  const active = options.some((item) => item.value === filter) ? filter : "all";
+  const query = testimonials.length >= 6 ? search.toLowerCase().trim() : "";
+  const visible = testimonials.filter((t) => {
+    if (active !== "all" && t.type !== active) return false;
+    if (!query) return true;
+    const byline = t.display_preference === "anonymous" ? ["Anonymous"] : [t.author_name, t.author_company, t.author_title];
+    return [...byline, t.content].join(" ").toLowerCase().includes(query);
+  });
+  const columns = wall.layout === "list" ? 1 : Math.max(1, Math.min(5, wall.columns ?? 3, visible.length));
+  const isMasonry = columns > 1 && wall.layout !== "grid";
+  const layoutStyle = columns === 1 ? { maxWidth: "42rem" } : {
+    maxWidth: columns === 2 ? "60rem" : "82rem",
+    ...(isMasonry ? { columns: `17rem ${columns}` } : {
+      display: "grid",
+      gridTemplateColumns: `repeat(auto-fit,minmax(min(100%,max(17rem,calc((100% - ${columns - 1} * 1.25rem) / ${columns}))),1fr))`,
+    }),
+  };
 
   const summary = useMemo(() => {
-    const ratings = wall.testimonials.map((t) => t.rating).filter((r): r is number => r != null && r >= 1);
+    const ratings = testimonials.map((t) => t.rating).filter((r): r is number => r != null && r >= 1 && r <= 5);
     if (ratings.length < 3) return null;
     const average = ratings.reduce((sum, r) => sum + r, 0) / ratings.length;
     return { average: average.toFixed(1), count: ratings.length };
-  }, [wall.testimonials]);
+  }, [testimonials]);
 
   return (
-    <div className={cn(!preview && "min-h-screen")} style={{ backgroundColor: background, color: text }}>
-      <header className="mx-auto max-w-4xl px-6 pb-10 pt-14 text-center sm:pt-20">
-        {wall.logo_url && <img src={wall.logo_url} alt="" className="mx-auto mb-8 h-10 max-w-[12rem] object-contain" />}
-        <h1 className="display text-[2.5rem] text-balance sm:text-[3.5rem]">{wall.header_title?.trim() || "What our customers say"}</h1>
+    <div className={cn("[container-type:inline-size] [overflow-wrap:anywhere]", !preview && "min-h-screen")}
+      style={{ backgroundColor: background, color: text }}>
+      <header className="mx-auto max-w-4xl px-6 pb-9 pt-[clamp(2.75rem,6cqi,5.5rem)] text-center">
+        {wall.logo_url && brokenLogo !== wall.logo_url && (
+          <img src={wall.logo_url} alt="" referrerPolicy="no-referrer" onError={() => setBrokenLogo(wall.logo_url!)}
+            className="mx-auto mb-7 h-12 max-w-[12rem] object-contain" />
+        )}
+        <h1 className="display text-balance text-[clamp(2.65rem,6cqi,4.6rem)]">{wall.header_title?.trim() || "What our customers say"}</h1>
         {wall.header_subtitle?.trim() && (
-          <p className="mx-auto mt-4 max-w-2xl text-lg text-pretty" style={{ color: muted }}>
-            {wall.header_subtitle}
-          </p>
+          <p className="mx-auto mt-4 max-w-2xl text-pretty text-[clamp(1rem,1.6cqi,1.2rem)]">{wall.header_subtitle}</p>
         )}
         {summary && (
-          <p className="mt-6 inline-flex items-center gap-2 text-sm" style={{ color: muted }}>
+          <p className="mt-6 inline-flex items-center gap-2 rounded-full border px-4 py-2 text-sm"
+            style={{ color: theme.muted, backgroundColor: theme.surface, borderColor: theme.border }}>
             <Star className="h-4 w-4" style={{ color: accent, fill: accent }} aria-hidden="true" />
-            <span>
-              <strong style={{ color: text }}>{summary.average}</strong> average from {summary.count} ratings
-            </span>
+            <span><strong style={{ color: theme.text }}>{summary.average} / 5</strong> from {summary.count} ratings on this page</span>
           </p>
         )}
       </header>
 
-      <main className="mx-auto max-w-7xl px-4 pb-20 sm:px-6">
-        {wall.testimonials.length === 0 ? (
-          <p className="py-16 text-center text-sm" style={{ color: muted }}>
-            Testimonials will appear here soon.
-          </p>
-        ) : layout === "list" ? (
-          <div className="mx-auto max-w-2xl space-y-5">
-            {wall.testimonials.map((t) => (
-              <QuoteCard key={t.id} testimonial={t} theme={theme} />
-            ))}
+      <section aria-label="Testimonials" className="mx-auto px-[clamp(1rem,3cqi,2.5rem)] pb-12">
+        {(options.length > 2 || testimonials.length >= 6) && (
+          <div className="mx-auto mb-6 flex max-w-[82rem] flex-wrap items-center justify-center gap-4">
+            {options.length > 2 && (
+              <div role="group" aria-label="Filter by format" className="flex flex-wrap items-center justify-center gap-1 rounded-[1.6rem] border p-1"
+                style={{ backgroundColor: theme.surface, borderColor: theme.border }}>
+                {options.map(({ value, label, icon: Icon }) => (
+                  <button key={value} type="button" aria-pressed={value === active} onClick={() => setFilter(value)}
+                    className="flex min-h-10 items-center justify-center gap-1.5 rounded-full px-[clamp(0.6rem,1.2cqi,1rem)] text-sm font-medium transition-colors"
+                    style={value === active ? { color: theme.surface, backgroundColor: theme.text } : { color: theme.text }}>
+                    {Icon && <Icon className="h-3.5 w-3.5" aria-hidden="true" />} {label}
+                  </button>
+                ))}
+              </div>
+            )}
+            {testimonials.length >= 6 && (
+              <label className="flex h-[3.125rem] w-full max-w-[18rem] items-center gap-2.5 rounded-full border px-4 focus-within:ring-2 focus-within:ring-gold"
+                style={{ backgroundColor: theme.surface, borderColor: theme.border, color: theme.text }}>
+                <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <input type="search" value={search} onChange={(e) => setSearch(e.target.value)}
+                  className="w-full min-w-0 bg-transparent text-base placeholder:text-current placeholder:opacity-70 focus-visible:outline-none"
+                  placeholder="Search testimonials" aria-label="Search testimonials" />
+              </label>
+            )}
+            <p role="status" className="sr-only">{visible.length} of {testimonials.length} testimonials</p>
           </div>
-        ) : layout === "grid" ? (
-          <div className={cn("grid gap-5", GRID_CLASSES[columns])}>
-            {wall.testimonials.map((t) => (
-              <QuoteCard key={t.id} testimonial={t} theme={theme} />
-            ))}
+        )}
+
+        {!testimonials.length ? (
+          <p className="mx-auto max-w-xl rounded-2xl border border-dashed border-current/40 px-5 py-14 text-center">
+            {preview ? "Choose approved testimonials to preview your wall." : "Testimonials will appear here soon."}
+          </p>
+        ) : !visible.length ? (
+          <div className="py-12 text-center">
+            <p>No testimonials match your search.</p>
+            <button type="button" onClick={() => { setSearch(""); setFilter("all"); }} className="mt-3 py-1 font-semibold underline underline-offset-4">
+              Clear filters
+            </button>
           </div>
         ) : (
-          <div className={cn("gap-5 [&>*]:mb-5", COLUMN_CLASSES[columns])}>
-            {wall.testimonials.map((t) => (
-              <div key={t.id} className="break-inside-avoid">
-                <QuoteCard testimonial={t} theme={theme} />
+          <div className={cn("mx-auto gap-5", (isMasonry || columns === 1) && "[&>*]:mb-5")} style={layoutStyle}>
+            {visible.map((t) => (
+              <div className="min-w-0 break-inside-avoid" key={t.id}>
+                <QuoteCard testimonial={t} theme={theme} featured={columns === 1} />
               </div>
             ))}
           </div>
         )}
-      </main>
+      </section>
 
       {!preview && (
         <footer className="pb-10 text-center">
-          <a href="/" target="_blank" rel="noopener" className="inline-flex items-center gap-1.5 text-xs transition-opacity hover:opacity-70" style={{ color: muted }}>
-            <LogoMark className="h-3.5 w-3.5" />
+          <a href="/" target="_blank" rel="noopener" className="inline-flex items-center gap-1.5 text-sm hover:underline">
+            <LogoMark className="h-4 w-4" />
             Collected with Happy Client
           </a>
         </footer>
@@ -127,11 +168,13 @@ export function WallView({ wall, preview }: WallViewProps) {
 
 export default function PublicWall() {
   const { slug } = useParams<{ slug: string }>();
-  const counted = useRef(false);
+  const counted = useRef<string>();
 
   const { data: wall, isLoading, error } = useQuery({
     queryKey: ["public-wall", slug],
     enabled: !!slug,
+    staleTime: 0,
+    gcTime: 0,
     queryFn: async () => {
       const { data, error } = await supabase.rpc("get_wall_public", { p_slug: slug! });
       if (error) throw error;
@@ -140,9 +183,9 @@ export default function PublicWall() {
   });
 
   useEffect(() => {
-    if (!wall || !slug || counted.current) return;
-    counted.current = true;
-    void supabase.rpc("increment_wall_views", { p_slug: slug });
+    if (!wall || !slug || counted.current === slug) return;
+    counted.current = slug;
+    void Promise.resolve(supabase.rpc("increment_wall_views", { p_slug: slug })).catch(() => undefined);
   }, [wall, slug]);
 
   useEffect(() => {
@@ -180,5 +223,5 @@ export default function PublicWall() {
     return <PublicNotice title="This wall is not available" message="It may have been unpublished, or the link may be wrong." />;
   }
 
-  return <WallView wall={wall} />;
+  return <WallView key={wall.id} wall={wall} />;
 }

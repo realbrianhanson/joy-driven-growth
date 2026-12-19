@@ -96,16 +96,20 @@ export default function Auth({ initialMode }: AuthProps) {
 
   const switchMode = (next: Mode) => {
     setError(null);
+    setShowPassword(false);
     setMode(next);
   };
 
   const handleGoogle = async () => {
     setError(null);
     setBusy("google");
-    const result = await lovable.auth.signInWithOAuth("google", {
-      redirect_uri: `${window.location.origin}${redirectTo}`,
-    });
-    if (result?.error) {
+    try {
+      const result = await lovable.auth.signInWithOAuth("google", {
+        redirect_uri: `${window.location.origin}${redirectTo}`,
+      });
+      if (result?.error) throw result.error;
+      if (!result?.redirected) setBusy(null);
+    } catch {
       setError("Google sign-in did not finish. Try again, or use your email.");
       setBusy(null);
     }
@@ -113,7 +117,18 @@ export default function Auth({ initialMode }: AuthProps) {
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    if (busy) return;
     setError(null);
+    try {
+      await submitCredentials();
+    } catch {
+      setError("We couldn’t connect. Check your connection and try again.");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const submitCredentials = async () => {
     const cleanEmail = email.trim();
 
     if (mode === "signin") {
@@ -224,12 +239,12 @@ export default function Auth({ initialMode }: AuthProps) {
 
   return (
     <div className="grid min-h-screen bg-background lg:grid-cols-[minmax(0,1fr)_minmax(0,0.85fr)]">
-      <div className="flex flex-col px-5 py-6 sm:px-10">
+      <div className="flex min-w-0 flex-col px-5 py-6 sm:px-10">
         <Link to="/" aria-label="Happy Client home" className="self-start">
           <Logo />
         </Link>
 
-        <main className="flex flex-1 items-center justify-center py-10">
+        <main className="flex flex-1 items-center justify-center py-7 sm:py-10">
           <div className="w-full max-w-sm animate-fade-in">
             {mode === "sent" ? (
               <div className="text-center">
@@ -237,7 +252,7 @@ export default function Auth({ initialMode }: AuthProps) {
                   <MailCheck className="h-6 w-6 text-gold-deep" />
                 </div>
                 <h1 className="display text-[2.25rem] text-foreground">{title.sent}</h1>
-                <p className="mt-3 text-[0.9375rem] text-muted-foreground">{sentCopy}</p>
+                <p className="mt-3 text-[0.9375rem] break-words text-muted-foreground">{sentCopy}</p>
                 <p className="mt-2 text-sm text-muted-foreground">It can take a minute. Look in spam if you do not see it.</p>
                 <Button variant="outline" className="mt-8" onClick={() => switchMode("signin")}>
                   <ArrowLeft className="mr-1.5" /> Back to sign in
@@ -245,7 +260,7 @@ export default function Auth({ initialMode }: AuthProps) {
               </div>
             ) : (
               <>
-                <h1 className="display text-[2.5rem] text-foreground">{title[mode]}</h1>
+                <h1 className="text-[2rem] font-[680] leading-tight tracking-[-.05em] text-foreground sm:text-[2.2rem]">{title[mode]}</h1>
                 <p className="mt-2 text-[0.9375rem] text-muted-foreground">{subtitle[mode]}</p>
 
                 {showGoogle && (
@@ -379,11 +394,18 @@ export default function Auth({ initialMode }: AuthProps) {
         </main>
       </div>
 
-      <aside className="relative hidden overflow-hidden bg-primary text-primary-foreground lg:flex lg:flex-col lg:justify-center lg:px-14">
+      <aside className="relative hidden overflow-hidden bg-primary text-primary-foreground lg:flex lg:flex-col lg:items-center lg:justify-center lg:px-12 lg:py-10">
         <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-[radial-gradient(70%_50%_at_80%_10%,hsl(var(--gold)/0.22),transparent_70%)]" />
         <div className="relative max-w-md">
-          <p className="display text-[2.75rem] text-balance">
-            The best sales page you have is <span className="italic text-gold">what your clients already say.</span>
+          <div aria-hidden="true" className="mb-12 grid grid-cols-3 gap-3">
+            {[0, 1, 2].map(i => <div
+              key={i}
+              className="aspect-[3/4] rounded-2xl border-[5px] border-white bg-[length:301%_auto] shadow-lg first:-rotate-6 last:rotate-6 even:-translate-y-3"
+              style={{ backgroundImage: 'url("/stories.webp")', backgroundPosition: `${i*50}% 15%` }}
+            />)}
+          </div>
+          <p className="text-[clamp(2.5rem,4vw,3.5rem)] font-semibold leading-[1.04] tracking-[-.055em]">
+            Your clients<br/><span className="font-display text-[1.25em] font-normal italic tracking-[-.03em] text-[#ffd061]">say it best.</span>
           </p>
           <ul className="mt-10 space-y-4">
             {BENEFITS.map((benefit) => (

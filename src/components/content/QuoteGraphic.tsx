@@ -1,165 +1,164 @@
-import { forwardRef, useRef, useState } from "react";
-import { toPng } from "html-to-image";
-import { Download, Loader2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Check, Download, Loader2, Save, Star } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { ScaledPreview } from "@/components/shared/ScaledPreview";
-import type { QuoteContent } from "@/lib/content";
+import { CopyButton } from "@/components/shared/CopyButton";
+import { flattenContent, type QuoteContent } from "@/lib/content";
 import { slugify } from "@/lib/slug";
 import { cn } from "@/lib/utils";
+import { IMAGE_WIDTH, SIZES, THEMES, paintGraphic, readDesign, type QuoteDesign } from "./quote-design";
 
-type QuoteStyle = "ivory" | "ink" | "gold";
-
-const SIZE = 1080;
-
-const STYLES: Record<QuoteStyle, { label: string; background: string; text: string; muted: string; accent: string }> = {
-  ivory: { label: "Ivory", background: "#F8F6F1", text: "#1A1714", muted: "#6B645B", accent: "#C08E2A" },
-  ink: { label: "Ink", background: "#1A1714", text: "#F8F6F1", muted: "#B8B0A4", accent: "#D4A94A" },
-  gold: {
-    label: "Gold",
-    background: "linear-gradient(140deg, #6F4A10 0%, #A0741F 100%)",
-    text: "#FDFBF6",
-    muted: "rgba(253, 251, 246, 0.82)",
-    accent: "#F3E0AE",
-  },
-};
-
-/** Long quotes get smaller type, so every quote fills the square without spilling. */
-function quoteFontSize(length: number): number {
-  if (length <= 70) return 88;
-  if (length <= 120) return 72;
-  if (length <= 180) return 60;
-  if (length <= 260) return 50;
-  return 42;
-}
-
-const STAR_PATH = "M12 2.5l2.9 6.1 6.6.9-4.8 4.6 1.2 6.6L12 17.6l-5.9 3.1 1.2-6.6L2.5 9.5l6.6-.9L12 2.5z";
-
-interface QuoteArtProps {
+interface Props {
   data: QuoteContent;
-  style: QuoteStyle;
+  initialDesign?: unknown;
+  onSave?: (design: QuoteDesign) => Promise<void>;
 }
 
-/** The square graphic at full size. Inline styles only, so the exported image matches the preview. */
-const QuoteArt = forwardRef<HTMLDivElement, QuoteArtProps>(({ data, style }, ref) => {
-  const s = STYLES[style];
-  return (
-    <div
-      ref={ref}
-      style={{
-        width: SIZE,
-        height: SIZE,
-        boxSizing: "border-box",
-        padding: 104,
-        display: "flex",
-        flexDirection: "column",
-        justifyContent: "space-between",
-        background: s.background,
-        color: s.text,
-        fontFamily: '"Inter Variable", Inter, system-ui, sans-serif',
-      }}
-    >
-      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", height: 72 }}>
-        <div
-          aria-hidden="true"
-          style={{ fontFamily: '"Instrument Serif", Georgia, serif', fontSize: 190, lineHeight: 0.82, height: 72, color: s.accent }}
-        >
-          &ldquo;
-        </div>
-        {data.rating ? (
-          <div style={{ display: "flex", gap: 8 }}>
-            {Array.from({ length: data.rating }, (_, i) => (
-              <svg key={i} width="36" height="36" viewBox="0 0 24 24" aria-hidden="true">
-                <path d={STAR_PATH} fill={s.accent} />
-              </svg>
-            ))}
-          </div>
-        ) : null}
-      </div>
+export function QuoteGraphic({ data, initialDesign, onSave }: Props) {
+  const [design, setDesign] = useState(() => readDesign(initialDesign));
+  const [ready, setReady] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [savedKey, setSavedKey] = useState("");
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const height = SIZES[design.size].height;
+  const text = flattenContent("quote", data);
+  const key = JSON.stringify([data, design]);
+  const saved = savedKey === key;
 
-      <div
-        style={{
-          fontFamily: '"Instrument Serif", Georgia, serif',
-          fontSize: quoteFontSize(data.quote.length),
-          lineHeight: 1.16,
-          letterSpacing: "-0.01em",
-          fontWeight: 400,
-        }}
-      >
-        {data.quote}
-      </div>
+  useEffect(() => {
+    const el = canvas.current;
+    if (!el) return;
+    let cancelled = false;
+    setReady(false);
+    setFailed(false);
+    async function draw() {
+      const ctx = el.getContext("2d");
+      if (!ctx) throw new Error("Canvas unavailable");
+      if (document.fonts) {
+        await Promise.allSettled([
+          document.fonts.load('italic 400 100px "Instrument Serif"', data.quote),
+          document.fonts.load('650 48px "Inter Variable"', text + "“"),
+        ]);
+      }
+      if (cancelled) return;
+      paintGraphic(ctx, data, design);
+      setReady(true);
+    }
+    void draw().catch(() => {
+      if (!cancelled) setFailed(true);
+    });
+    return () => { cancelled = true; };
+  }, [data, design, text]);
 
-      <div>
-        <div style={{ width: 72, height: 3, background: s.accent, marginBottom: 32 }} />
-        <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 40 }}>
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: 34, fontWeight: 600, lineHeight: 1.25 }}>{data.author || "A happy client"}</div>
-            {data.company && <div style={{ fontSize: 26, lineHeight: 1.35, color: s.muted, marginTop: 6 }}>{data.company}</div>}
-          </div>
-          <div style={{ fontSize: 18, letterSpacing: "0.16em", textTransform: "uppercase", color: s.muted, whiteSpace: "nowrap" }}>
-            Happy Client
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-});
-QuoteArt.displayName = "QuoteArt";
-
-/** A square quote image in three styles, with a PNG download. */
-export function QuoteGraphic({ data }: { data: QuoteContent }) {
-  const [style, setStyle] = useState<QuoteStyle>("ivory");
-  const [downloading, setDownloading] = useState(false);
-  const artRef = useRef<HTMLDivElement>(null);
-
-  const download = async () => {
-    if (!artRef.current) return;
-    setDownloading(true);
+  const download = () => {
+    if (!canvas.current || !ready) return;
     try {
-      const dataUrl = await toPng(artRef.current, { width: SIZE, height: SIZE, pixelRatio: 1, cacheBust: true });
+      const url = canvas.current.toDataURL("image/png");
+      if (!url.startsWith("data:image/png")) throw new Error("PNG export failed");
       const link = document.createElement("a");
-      link.download = `quote-${slugify(data.author) || "testimonial"}.png`;
-      link.href = dataUrl;
+      link.download = `quote-${slugify(data.author) || "testimonial"}-${design.size}.png`;
+      link.href = url;
+      document.body.appendChild(link);
       link.click();
-    } catch (error) {
-      console.error("Quote image export failed:", error);
-      toast.error("The image did not download. Try again, or take a screenshot of the preview.");
+      link.remove();
+    } catch {
+      toast.error("Couldn’t export this image. Try another browser or copy the quote.");
+    }
+  };
+
+  const save = async () => {
+    if (!onSave || saved || saving) return;
+    setSaving(true);
+    try {
+      await onSave(design);
+      setSavedKey(key);
+      toast.success("Quote graphic saved to your library.");
+    } catch {
+      toast.error("Couldn’t save to your library. You can still download the image.");
     } finally {
-      setDownloading(false);
+      setSaving(false);
     }
   };
 
   return (
     <div className="space-y-4">
-      <div role="radiogroup" aria-label="Image style" className="flex gap-2">
-        {(Object.keys(STYLES) as QuoteStyle[]).map((key) => (
-          <button
-            key={key}
-            type="button"
-            role="radio"
-            aria-checked={style === key}
-            onClick={() => setStyle(key)}
-            className={cn(
-              "flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-sm font-medium transition-colors",
-              style === key ? "border-foreground bg-foreground text-background" : "border-border text-muted-foreground hover:border-border-hover hover:text-foreground",
-            )}
-          >
-            <span className="h-3 w-3 rounded-full border border-black/10" style={{ background: STYLES[key].background }} aria-hidden="true" />
-            {STYLES[key].label}
-          </button>
-        ))}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div role="group" aria-label="Color theme" className="flex items-center gap-1">
+          {(Object.keys(THEMES) as (keyof typeof THEMES)[]).map((theme) => (
+            <button
+              key={theme}
+              type="button"
+              aria-pressed={design.theme === theme}
+              aria-label={THEMES[theme].label}
+              title={THEMES[theme].label}
+              onClick={() => setDesign({ ...design, theme })}
+              className={cn("flex h-10 w-10 items-center justify-center rounded-full border", design.theme === theme ? "border-primary" : "border-transparent hover:border-border-hover")}
+            >
+              <span className="flex h-8 w-8 items-center justify-center rounded-full border border-black/10" style={{ background: THEMES[theme].paper, color: THEMES[theme].ink }}>
+                {design.theme === theme && <Check className="h-4 w-4" aria-hidden="true" />}
+              </span>
+            </button>
+          ))}
+        </div>
+        <select
+          aria-label="Image size"
+          value={design.size}
+          onChange={(e) => setDesign({ ...design, size: e.target.value as QuoteDesign["size"] })}
+          className="h-10 max-w-full rounded-lg border border-input bg-card px-3 text-sm font-medium"
+        >
+          {(Object.keys(SIZES) as (keyof typeof SIZES)[]).map((size) => (
+            <option key={size} value={size}>{SIZES[size].label} · {IMAGE_WIDTH} × {SIZES[size].height}</option>
+          ))}
+        </select>
       </div>
 
-      <div className="overflow-hidden rounded-xl border border-border shadow-subtle">
-        <ScaledPreview designWidth={SIZE}>
-          <QuoteArt ref={artRef} data={data} style={style} />
-        </ScaledPreview>
+      <div className="flex items-center justify-center overflow-hidden rounded-xl border border-border bg-background p-3 sm:p-4">
+        {failed ? (
+          <p role="alert" className="py-10 text-sm">Unable to draw the image in this browser. You can copy your quote below.</p>
+        ) : (
+          <canvas
+            ref={canvas}
+            role="img"
+            aria-label={text}
+            width={IMAGE_WIDTH}
+            height={height}
+            style={{ maxWidth: (450 * IMAGE_WIDTH) / height }}
+            className="h-auto w-full rounded-sm shadow-md"
+          />
+        )}
       </div>
 
-      <Button onClick={download} disabled={downloading} className="w-full sm:w-auto">
-        {downloading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}
-        {downloading ? "Preparing image" : "Download image (1080 x 1080)"}
-      </Button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div role="group" aria-label="Type style" className="inline-flex rounded-lg bg-muted p-1">
+          {["Editorial", "Bold"].map((label, i) => (
+            <button key={label} type="button" aria-pressed={design.bold === !!i}
+              onClick={() => setDesign({ ...design, bold: !!i })}
+              className={cn("rounded-md px-3 py-1.5 text-sm", design.bold === !!i ? "bg-card font-semibold shadow-sm" : "text-muted-foreground")}>
+              {label}
+            </button>
+          ))}
+        </div>
+        {data.rating != null && (
+          <Button type="button" variant="outline" aria-pressed={design.showRating} onClick={() => setDesign({ ...design, showRating: !design.showRating })}>
+            <Star className={design.showRating ? "fill-gold text-gold-deep" : ""} />
+            {design.showRating ? "Hide stars" : "Show stars"}
+          </Button>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 border-t border-border pt-4">
+        <Button type="button" onClick={download} disabled={!ready} className="grow">
+          <Download /> Download PNG
+        </Button>
+        {onSave && (
+          <Button type="button" variant="outline" onClick={save} disabled={saving || saved} className="grow">
+            {saving ? <Loader2 className="animate-spin" /> : saved ? <Check /> : <Save />}
+            {saved ? "Saved" : "Save to library"}
+          </Button>
+        )}
+        <CopyButton text={text} label="Copy quote" variant="ghost" size="default" className="grow" />
+      </div>
     </div>
   );
 }

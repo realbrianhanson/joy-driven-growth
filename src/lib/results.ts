@@ -38,10 +38,10 @@ export interface Results {
   buckets: Bucket[];
 }
 
-const DAY = 24 * 60 * 60 * 1000;
-
-function startOfDay(time: number): number {
+// Use local calendar boundaries, including 23- and 25-hour days.
+function offsetDay(time: number, offset: number): number {
   const d = new Date(time);
+  d.setDate(d.getDate() + offset);
   d.setHours(0, 0, 0, 0);
   return d.getTime();
 }
@@ -68,8 +68,8 @@ export function computeResults(
   now: Date = new Date(),
 ): Results {
   const end = now.getTime();
-  const rangeStart = startOfDay(end - (rangeDays - 1) * DAY);
-  const previousStart = rangeStart - rangeDays * DAY;
+  const rangeStart = offsetDay(end, 1 - rangeDays);
+  const previousStart = offsetDay(rangeStart, -rangeDays);
 
   const time = (value: string) => new Date(value).getTime();
   const inRange = (t: number) => t >= rangeStart && t <= end;
@@ -89,7 +89,7 @@ export function computeResults(
   const step = rangeDays === 90 ? 7 : 1;
   const bucketCount = Math.ceil(rangeDays / step);
   const buckets: Bucket[] = Array.from({ length: bucketCount }, (_, i) => {
-    const start = rangeStart + i * step * DAY;
+    const start = offsetDay(rangeStart, i * step);
     return {
       label: new Date(start).toLocaleDateString("en-US", { month: "short", day: "numeric" }),
       start,
@@ -97,7 +97,10 @@ export function computeResults(
       sales: 0,
     };
   });
-  const bucketFor = (t: number) => buckets[Math.min(bucketCount - 1, Math.floor((startOfDay(t) - rangeStart) / (step * DAY)))];
+  const bucketFor = (t: number) => {
+    for (let i = buckets.length - 1; i > 0; i--) if (t >= buckets[i].start) return buckets[i];
+    return buckets[0];
+  };
   for (const t of current) bucketFor(time(t.created_at)).testimonials += 1;
   for (const s of currentSales) bucketFor(time(s.attributed_at)).sales += Number(s.amount || 0);
 
