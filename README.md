@@ -2,8 +2,7 @@
 
 Happy Client collects client testimonials with one link, lets the owner approve them, and shows them on a wall page or a website widget. It also logs the sales a testimonial helped close and drafts marketing copy from a client's own words.
 
-Live site: https://happyclient.io
-Lovable project: https://lovable.dev/projects/f6e5cf56-bcef-49af-adf9-a58e8274ed83
+Running your own copy? Start with [SETUP.md](SETUP.md). No address, inbox or account of any other deployment is built in.
 
 ## How it is built
 
@@ -90,8 +89,9 @@ Set these in Lovable under Cloud, Secrets. A missing optional secret turns its f
 | Secret | Needed for | Notes |
 | --- | --- | --- |
 | `LOVABLE_API_KEY` | All AI features | Lovable sets this for you |
-| `PUBLIC_APP_URL` | Links in invite emails and texts | Defaults to `https://happyclient.io` |
-| `RESEND_API_KEY` | Team invite emails | Without it, the owner copies the invite link by hand |
+| `PUBLIC_APP_URL` | Links in invite emails and texts | Your own domain, such as `https://reviews.example.com`. Without it, links use the address of the page that made the request. |
+| `INVITE_FROM_EMAIL` | Team invite emails | A sender on a domain you verified in Resend, such as `Acme <invites@example.com>`. Without it no email is sent. |
+| `RESEND_API_KEY` | Team invite emails | Without it, or without `INVITE_FROM_EMAIL`, the owner copies the invite link by hand |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER` | Text campaigns | See "Turn on text campaigns" |
 | `INTERNAL_WORKER_KEY` | Text campaigns | Shared key between the database scheduler and the sender |
 | `SMS_ALLOWED_COUNTRY_CODES` | Text campaigns | Optional. Comma-separated calling codes, such as `1,44`. Defaults to `1` (US and Canada). |
@@ -111,7 +111,7 @@ Checkout stays closed until real Stripe price IDs are in place. Until then the a
 1. In Stripe, create two monthly products: Starter at $29 and Pro at $79. Scale is sold by contact, so it needs no product.
 2. Add the four Stripe secrets from the table above.
 3. In `src/lib/billing-plans.ts`, replace the two `price_REPLACE_ME` placeholders with the real price IDs.
-4. In Stripe, Developers, Webhooks, add the endpoint `https://ldniwvyjycerpdlwhntu.supabase.co/functions/v1/stripe-webhook` with these events: `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `payment_intent.succeeded`. Copy the signing secret into `STRIPE_WEBHOOK_SECRET`.
+4. In Stripe, Developers, Webhooks, add the endpoint `https://<your-backend-id>.supabase.co/functions/v1/stripe-webhook` (the same host as the endpoint shown on Settings, API) with these events: `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `payment_intent.succeeded`. Copy the signing secret into `STRIPE_WEBHOOK_SECRET`.
 5. Test with card `4242 4242 4242 4242` in Stripe test mode before you switch to live keys.
 
 Plan limits such as "25 testimonials" on Free are listed on the pricing page. Today the server enforces only the monthly text allowance. Enforce the other limits before you charge for them.
@@ -124,7 +124,7 @@ Texts go out only through the `start-campaign` function. It checks the sender's 
 2. In the SQL editor, point the scheduler at the sender:
 
    ```sql
-   ALTER DATABASE postgres SET app.worker_url = 'https://ldniwvyjycerpdlwhntu.supabase.co/functions/v1/process-campaign-jobs';
+   ALTER DATABASE postgres SET app.worker_url = 'https://<your-backend-id>.supabase.co/functions/v1/process-campaign-jobs';
    ALTER DATABASE postgres SET app.worker_key = '<the same INTERNAL_WORKER_KEY value>';
    ```
 

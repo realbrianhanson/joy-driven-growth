@@ -54,7 +54,10 @@ export default function SettingsBilling() {
 
   // Checkout works only after real Stripe price IDs replace the placeholders.
   const checkoutOpen = !!PLANS.starter.priceId && !PLANS.starter.priceId.startsWith("price_REPLACE_ME");
-  const contactSales = () => toast.error(`Online checkout is not open yet. Email ${SALES_EMAIL} to upgrade.`);
+  // No sales inbox is set on a fresh copy, so never point people at one.
+  const orEmail = SALES_EMAIL ? `, or email ${SALES_EMAIL}` : "";
+  const contactSales = () =>
+    toast.error(SALES_EMAIL ? `Online checkout is not open yet. Email ${SALES_EMAIL} to upgrade.` : "Paid plans are not available yet. You stay on your current plan.");
 
   const startCheckout = async (planId: PlanId) => {
     const priceId = PLANS[planId].priceId;
@@ -74,7 +77,7 @@ export default function SettingsBilling() {
       contactSales();
     } catch (err) {
       console.error("Checkout failed:", err);
-      toast.error(`Checkout did not start. Try again, or email ${SALES_EMAIL}.`);
+      toast.error(`Checkout did not start. Try again${orEmail}.`);
     } finally {
       setCheckingOut(null);
     }
@@ -93,7 +96,7 @@ export default function SettingsBilling() {
       throw new Error(payload?.error ?? "no_url");
     } catch (err) {
       console.error("Billing portal failed:", err);
-      toast.error(`The billing page did not open. Try again, or email ${SALES_EMAIL}.`);
+      toast.error(`The billing page did not open. Try again${orEmail}.`);
     } finally {
       setOpeningPortal(false);
     }
@@ -128,14 +131,22 @@ export default function SettingsBilling() {
           <div className="flex items-start gap-3 rounded-2xl border border-gold/40 bg-gold-light/60 p-5">
             <Info className="mt-0.5 h-5 w-5 shrink-0 text-gold-deep" />
             <div>
-              <h2 className="text-sm font-semibold text-foreground">Online checkout is not open yet</h2>
-              <p className="mt-1 text-sm text-muted-foreground">
-                To move to a paid plan now, email{" "}
-                <a href={`mailto:${SALES_EMAIL}`} className="font-medium text-foreground underline underline-offset-4">
-                  {SALES_EMAIL}
-                </a>{" "}
-                and we will set you up.
-              </p>
+              <h2 className="text-sm font-semibold text-foreground">
+                {SALES_EMAIL ? "Online checkout is not open yet" : "Paid plans are not available yet"}
+              </h2>
+              {SALES_EMAIL ? (
+                <p className="mt-1 text-sm text-muted-foreground">
+                  To move to a paid plan now, email{" "}
+                  <a href={`mailto:${SALES_EMAIL}`} className="font-medium text-foreground underline underline-offset-4">
+                    {SALES_EMAIL}
+                  </a>{" "}
+                  and we will set you up.
+                </p>
+              ) : (
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Everything on your current plan keeps working. Nothing is charged, and no upgrade request is sent from this page.
+                </p>
+              )}
             </div>
           </div>
         )}
@@ -226,6 +237,10 @@ export default function SettingsBilling() {
                   ) : id === "free" ? (
                     <Button variant="outline" disabled className="w-full">
                       Free
+                    </Button>
+                  ) : !SALES_EMAIL && (id === "scale" || !checkoutOpen) ? (
+                    <Button variant="outline" disabled className="w-full">
+                      Not available yet
                     </Button>
                   ) : id === "scale" ? (
                     <Button asChild variant="outline" className="w-full">

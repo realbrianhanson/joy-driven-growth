@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import Stripe from "https://esm.sh/stripe@17.5.0?target=deno";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { resolveAppUrl } from "../_shared/app-url.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -72,7 +73,13 @@ serve(async (req) => {
       }, { onConflict: "user_id" });
     }
 
-    const origin = req.headers.get("origin") ?? "https://happyclient.io";
+    // Send the customer back to this deployment's own address. There is no built-in one.
+    const origin = resolveAppUrl(req.headers.get("origin"), Deno.env.get("PUBLIC_APP_URL"));
+    if (!origin) {
+      return new Response(JSON.stringify({ error: "app_url_not_configured" }), {
+        status: 503, headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
     const session = await stripe.checkout.sessions.create({
       customer: customerId,
       mode: "subscription",

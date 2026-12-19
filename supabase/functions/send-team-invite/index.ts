@@ -1,4 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { cleanSender, resolveAppUrl } from "../_shared/app-url.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -6,7 +7,6 @@ const corsHeaders = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
-const APP_URL = (Deno.env.get("PUBLIC_APP_URL") || "https://happyclient.io").replace(/\/$/, "");
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
@@ -44,10 +44,17 @@ Deno.serve(async (req) => {
     if (invErr || !invite) return json({ error: "invite_not_found" }, 404);
     if (invite.owner_user_id !== uid) return json({ error: "forbidden" }, 403);
 
-    const acceptUrl = `${APP_URL}/accept-invite/${invite.token}`;
+    // The link base is this deployment's own address. There is no built-in one.
+    const appUrl = resolveAppUrl(Deno.env.get("PUBLIC_APP_URL"), req.headers.get("origin"));
+    if (!appUrl) {
+      return json({ ok: true, emailed: false, message: "This site's address is not set; share the invite link from the Team page." });
+    }
+    const acceptUrl = `${appUrl}/accept-invite/${invite.token}`;
 
+    // Email goes out only from a sender this deployment owns: INVITE_FROM_EMAIL on a domain verified in Resend.
     const resendKey = Deno.env.get("RESEND_API_KEY");
-    if (!resendKey) {
+    const sender = cleanSender(Deno.env.get("INVITE_FROM_EMAIL"));
+    if (!resendKey || !sender) {
       return json({
         ok: true,
         emailed: false,
@@ -80,7 +87,7 @@ Deno.serve(async (req) => {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        from: "Happy Client <invites@happyclient.io>",
+        from: sender,
         to: [invite.email],
         // A reply goes to the person who sent the invite.
         ...(prof?.email ? { reply_to: prof.email } : {}),

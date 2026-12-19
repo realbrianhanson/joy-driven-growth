@@ -1,8 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { json, preflight } from "../_shared/http.ts";
 import { allowedCountryCodes, checkCampaign, cleanRecipients, monthStartIso, renderMessage } from "../_shared/sms.ts";
-
-const APP_URL = (Deno.env.get("PUBLIC_APP_URL") || "https://happyclient.io").replace(/\/$/, "");
+import { resolveAppUrl } from "../_shared/app-url.ts";
 
 /**
  * Starts a text campaign that was saved as a draft.
@@ -85,7 +84,10 @@ Deno.serve(async (req) => {
       ? await admin.from("forms").select("slug, is_published, user_id").eq("id", campaign.form_id).maybeSingle()
       : { data: null };
     if (!form || form.user_id !== ownerId || !form.is_published) return json({ error: "form_not_ready" }, 400);
-    const formLink = `${APP_URL}/collect/${form.slug}`;
+    // The link base is this deployment's own address. There is no built-in one.
+    const appUrl = resolveAppUrl(Deno.env.get("PUBLIC_APP_URL"), req.headers.get("origin"));
+    if (!appUrl) return json({ error: "app_url_not_configured" }, 503);
+    const formLink = `${appUrl}/collect/${form.slug}`;
 
     const recipients = cleanRecipients(campaign.recipients);
     const template = typeof campaign.message_template === "string" ? campaign.message_template.trim() : "";

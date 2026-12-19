@@ -43,6 +43,8 @@ import {
 import { pluralize } from "@/lib/format";
 import { downloadTextFile, sourceLabel, toCsv, type TestimonialRow, type TestimonialStatus } from "@/lib/testimonial";
 import { PUBLIC_APP_URL } from "@/lib/config";
+import { saveErrorMessage } from "@/lib/writes";
+import { useWorkspace } from "@/hooks/use-workspace";
 import { cn } from "@/lib/utils";
 
 type Tab = "all" | "pending" | "approved" | "featured" | "rejected";
@@ -116,6 +118,7 @@ export default function Testimonials() {
   const statusMutation = useSetTestimonialStatus();
   const updateMutation = useUpdateTestimonial();
   const deleteMutation = useDeleteTestimonials();
+  const { canEdit, isOwner } = useWorkspace();
 
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState<Tab>("all");
@@ -195,7 +198,7 @@ export default function Testimonials() {
           toast.success(ids.length === 1 ? `Testimonial ${label}` : `${ids.length} testimonials ${label}`);
           if (ids.length > 1) setSelected(new Set());
         },
-        onError: () => toast.error("That did not save. Try again."),
+        onError: (err) => toast.error(saveErrorMessage(err, "That did not save. Try again.")),
       },
     );
   };
@@ -203,7 +206,7 @@ export default function Testimonials() {
   const setFeatured = (id: string, featured: boolean) => {
     updateMutation.mutate(
       { id, is_featured: featured },
-      { onError: () => toast.error("That did not save. Try again.") },
+      { onError: (err) => toast.error(saveErrorMessage(err, "That did not save. Try again.")) },
     );
   };
 
@@ -216,7 +219,7 @@ export default function Testimonials() {
         setSelected(new Set());
         if (openId && ids.includes(openId)) navigate("/dashboard/testimonials", { replace: true });
       },
-      onError: () => toast.error("The delete failed. Try again."),
+      onError: (err) => toast.error(saveErrorMessage(err, "The delete failed. Try again.")),
     });
   };
 
@@ -231,7 +234,7 @@ export default function Testimonials() {
     setSelected(allVisibleSelected ? new Set() : new Set(visible.map((t) => t.id)));
   };
 
-  const addMenu = (
+  const addMenu = canEdit && (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button>
@@ -294,8 +297,13 @@ export default function Testimonials() {
         <EmptyState
           icon={MessageSquareQuote}
           title="Get your first testimonial"
-          description="Start with kind words you already have, like an email or a text from a client. Then send your form link to get new ones."
+          description={
+            canEdit
+              ? "Start with kind words you already have, like an email or a text from a client. Then send your form link to get new ones."
+              : "Nothing has arrived yet. New testimonials show up here for you to read."
+          }
           actions={
+            canEdit && (
             <>
               <Button onClick={() => setAddOpen(true)}>
                 <Plus className="mr-1.5" /> Add one you already have
@@ -310,6 +318,7 @@ export default function Testimonials() {
                 </Button>
               )}
             </>
+            )
           }
         />
       ) : (
@@ -399,18 +408,24 @@ export default function Testimonials() {
                 </button>
               </p>
               <div className="flex flex-wrap items-center gap-1.5">
-                <Button size="sm" onClick={() => setStatus(selectedIds, "approved")} disabled={statusMutation.isPending}>
-                  <Check className="mr-1" /> Approve
-                </Button>
-                <Button size="sm" variant="outline" onClick={() => setStatus(selectedIds, "rejected")} disabled={statusMutation.isPending}>
-                  <X className="mr-1" /> Reject
-                </Button>
+                {canEdit && (
+                  <>
+                    <Button size="sm" onClick={() => setStatus(selectedIds, "approved")} disabled={statusMutation.isPending}>
+                      <Check className="mr-1" /> Approve
+                    </Button>
+                    <Button size="sm" variant="outline" onClick={() => setStatus(selectedIds, "rejected")} disabled={statusMutation.isPending}>
+                      <X className="mr-1" /> Reject
+                    </Button>
+                  </>
+                )}
                 <Button size="sm" variant="outline" onClick={() => exportRows(all.filter((t) => selected.has(t.id)))}>
                   <Download className="mr-1" /> Export
                 </Button>
-                <Button size="sm" variant="outline" className="text-destructive hover:bg-destructive-light hover:text-destructive" onClick={() => setDeleteIds(selectedIds)}>
-                  <Trash2 className="mr-1" /> Delete
-                </Button>
+                {isOwner && (
+                  <Button size="sm" variant="outline" className="text-destructive hover:bg-destructive-light hover:text-destructive" onClick={() => setDeleteIds(selectedIds)}>
+                    <Trash2 className="mr-1" /> Delete
+                  </Button>
+                )}
               </div>
             </div>
           )}
@@ -458,6 +473,8 @@ export default function Testimonials() {
                   onFeature={setFeatured}
                   onEdit={setEditId}
                   onDelete={(id) => setDeleteIds([id])}
+                  canEdit={canEdit}
+                  canDelete={isOwner}
                 />
               ))}
             </div>
@@ -479,6 +496,8 @@ export default function Testimonials() {
         onFeature={setFeatured}
         onEdit={setEditId}
         onDelete={(id) => setDeleteIds([id])}
+        canEdit={canEdit}
+        canDelete={isOwner}
       />
 
       <TestimonialFormDialog open={addOpen} onOpenChange={setAddOpen} />

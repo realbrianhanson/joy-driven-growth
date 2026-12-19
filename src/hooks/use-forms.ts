@@ -3,6 +3,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "./use-auth";
 import { useWorkspace } from "./use-workspace";
 import { Database } from "@/integrations/supabase/types";
+import { requireChanged } from "@/lib/writes";
 
 type Form = Database["public"]["Tables"]["forms"]["Row"];
 type FormInsert = Database["public"]["Tables"]["forms"]["Insert"];
@@ -116,8 +117,9 @@ export const useDeleteForm = () => {
 
   return useMutation({
     mutationFn: async (id: string) => {
-      const { error } = await supabase.from("forms").delete().eq("id", id);
+      const { error, count } = await supabase.from("forms").delete({ count: "exact" }).eq("id", id);
       if (error) throw error;
+      requireChanged(count);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["forms"] });

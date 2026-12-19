@@ -253,7 +253,7 @@ const Pricing = ({ isLoggedIn }: { isLoggedIn: boolean }) => (
                 ))}
               </ul>
               <Button asChild className="mt-7 w-full" variant={plan.popular ? "default" : "outline"}>
-                {isScale ? (
+                {isScale && SALES_EMAIL ? (
                   <a href={`mailto:${SALES_EMAIL}?subject=Happy%20Client%20Scale%20plan`}>Talk to us</a>
                 ) : (
                   <Link to={isLoggedIn ? "/dashboard/settings/billing" : "/signup"}>{id === "free" ? "Start free" : `Choose ${plan.name}`}</Link>

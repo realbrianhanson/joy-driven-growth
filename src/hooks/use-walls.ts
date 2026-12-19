@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useWorkspace } from "./use-workspace";
 import type { Database } from "@/integrations/supabase/types";
+import { requireChanged } from "@/lib/writes";
 
 export type Wall = Database["public"]["Tables"]["walls"]["Row"];
 type WallInsert = Database["public"]["Tables"]["walls"]["Insert"];
@@ -74,8 +75,9 @@ export const useDeleteWall = () => {
   const invalidate = useInvalidateWalls();
   return useMutation({
     mutationFn: async (id: string) => {
-      const { error } = await supabase.from("walls").delete().eq("id", id);
+      const { error, count } = await supabase.from("walls").delete({ count: "exact" }).eq("id", id);
       if (error) throw error;
+      requireChanged(count);
     },
     onSuccess: () => invalidate(),
   });

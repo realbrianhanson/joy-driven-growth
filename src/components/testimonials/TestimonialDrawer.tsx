@@ -48,6 +48,10 @@ interface TestimonialDrawerProps {
   onFeature: (id: string, featured: boolean) => void;
   onEdit: (id: string) => void;
   onDelete: (id: string) => void;
+  /** False for a view-only team member. Hides every action that changes data. */
+  canEdit?: boolean;
+  /** Only the account owner may delete. */
+  canDelete?: boolean;
 }
 
 const DISPLAY_LABELS: Record<string, string> = {
@@ -79,7 +83,7 @@ function Section({ title, action, children }: { title: string; action?: ReactNod
 }
 
 /** Everything about one testimonial, in a side panel: play it, approve it, tag it, log sales against it. */
-export function TestimonialDrawer({ testimonial: t, open, onClose, onStatus, onFeature, onEdit, onDelete }: TestimonialDrawerProps) {
+export function TestimonialDrawer({ testimonial: t, open, onClose, onStatus, onFeature, onEdit, onDelete, canEdit = true, canDelete = true }: TestimonialDrawerProps) {
   const queryClient = useQueryClient();
   const updateMutation = useUpdateTestimonial();
   const logSale = useLogSale();
@@ -243,9 +247,11 @@ export function TestimonialDrawer({ testimonial: t, open, onClose, onStatus, onF
             action={
               <div className="flex items-center gap-1">
                 {text && <CopyButton text={text} variant="ghost" />}
-                <Button variant="ghost" size="sm" onClick={() => onEdit(t.id)}>
-                  <Pencil className="mr-1.5 h-3.5 w-3.5" /> Edit
-                </Button>
+                {canEdit && (
+                  <Button variant="ghost" size="sm" onClick={() => onEdit(t.id)}>
+                    <Pencil className="mr-1.5 h-3.5 w-3.5" /> Edit
+                  </Button>
+                )}
               </div>
             }
           >
@@ -297,10 +303,12 @@ export function TestimonialDrawer({ testimonial: t, open, onClose, onStatus, onF
             <Section
               title="Polished version"
               action={
-                <Button variant="ghost" size="sm" onClick={develop} disabled={isDeveloping || !text}>
-                  {isDeveloping ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Wand2 className="mr-1.5 h-3.5 w-3.5" />}
-                  {t.developed_content ? "Redo" : "Write it"}
-                </Button>
+                canEdit && (
+                  <Button variant="ghost" size="sm" onClick={develop} disabled={isDeveloping || !text}>
+                    {isDeveloping ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Wand2 className="mr-1.5 h-3.5 w-3.5" />}
+                    {t.developed_content ? "Redo" : "Write it"}
+                  </Button>
+                )
               }
             >
               {t.developed_content ? (
@@ -384,7 +392,7 @@ export function TestimonialDrawer({ testimonial: t, open, onClose, onStatus, onF
           <Section
             title="Sales this helped close"
             action={
-              !showSaleForm && (
+              canEdit && !showSaleForm && (
                 <Button variant="ghost" size="sm" onClick={() => setShowSaleForm(true)}>
                   <Plus className="mr-1.5 h-3.5 w-3.5" /> Log a sale
                 </Button>
@@ -448,6 +456,7 @@ export function TestimonialDrawer({ testimonial: t, open, onClose, onStatus, onF
               {tags.map((tag) => (
                 <span key={tag} className="inline-flex items-center gap-1 rounded-full bg-muted py-1 pl-2.5 pr-1 text-xs text-foreground">
                   {tag}
+                  {canEdit && (
                   <button
                     type="button"
                     onClick={() => saveTags(tags.filter((x) => x !== tag))}
@@ -456,8 +465,11 @@ export function TestimonialDrawer({ testimonial: t, open, onClose, onStatus, onF
                   >
                     <X className="h-3 w-3" />
                   </button>
+                  )}
                 </span>
               ))}
+              {!canEdit && tags.length === 0 && <span className="text-sm text-muted-foreground">No tags.</span>}
+              {canEdit && (
               <form onSubmit={addTag} className="flex items-center gap-1.5">
                 <Label htmlFor="tag-input" className="sr-only">Add a tag</Label>
                 <Input id="tag-input" value={tagInput} onChange={(e) => setTagInput(e.target.value)} placeholder="Add a tag" maxLength={30} className="h-8 w-32 text-sm md:text-sm" />
@@ -465,29 +477,32 @@ export function TestimonialDrawer({ testimonial: t, open, onClose, onStatus, onF
                   Add
                 </Button>
               </form>
+              )}
             </div>
           </Section>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 border-t border-border bg-card px-6 py-4">
-          {status !== "approved" && (
+          {canEdit && status !== "approved" && (
             <Button onClick={() => onStatus(t.id, "approved")}>
               <Check className="mr-1.5" /> Approve
             </Button>
           )}
-          {status === "pending" && (
+          {canEdit && status === "pending" && (
             <Button variant="outline" onClick={() => onStatus(t.id, "rejected")}>
               <X className="mr-1.5" /> Reject
             </Button>
           )}
-          {status !== "pending" && (
+          {canEdit && status !== "pending" && (
             <Button variant="outline" onClick={() => onStatus(t.id, "pending")}>
               <RotateCcw className="mr-1.5" /> Move to review
             </Button>
           )}
-          <Button variant="outline" onClick={() => onFeature(t.id, !t.is_featured)} aria-pressed={!!t.is_featured}>
-            <Star className={cn("mr-1.5", t.is_featured && "fill-gold text-gold")} /> {t.is_featured ? "Featured" : "Feature"}
-          </Button>
+          {canEdit && (
+            <Button variant="outline" onClick={() => onFeature(t.id, !t.is_featured)} aria-pressed={!!t.is_featured}>
+              <Star className={cn("mr-1.5", t.is_featured && "fill-gold text-gold")} /> {t.is_featured ? "Featured" : "Feature"}
+            </Button>
+          )}
           {text && (
             <Button asChild variant="outline">
               <Link to={`/dashboard/content?testimonial=${t.id}`}>
@@ -495,9 +510,11 @@ export function TestimonialDrawer({ testimonial: t, open, onClose, onStatus, onF
               </Link>
             </Button>
           )}
-          <Button variant="ghost" className="ml-auto text-destructive hover:bg-destructive-light hover:text-destructive" onClick={() => onDelete(t.id)}>
-            <Trash2 className="mr-1.5" /> Delete
-          </Button>
+          {canDelete && (
+            <Button variant="ghost" className="ml-auto text-destructive hover:bg-destructive-light hover:text-destructive" onClick={() => onDelete(t.id)}>
+              <Trash2 className="mr-1.5" /> Delete
+            </Button>
+          )}
         </div>
       </SheetContent>
     </Sheet>

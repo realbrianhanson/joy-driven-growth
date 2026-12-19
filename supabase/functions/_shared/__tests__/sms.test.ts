@@ -16,7 +16,7 @@ import { SMS_MONTHLY_ALLOWANCE as APP_ALLOWANCE } from "../../../../src/lib/bill
 import { MAX_RECIPIENTS, MAX_SMS_SEGMENTS as APP_MAX_SEGMENTS, renderMessage as appRenderMessage, smsSize } from "../../../../src/lib/recipients";
 import { MAX_SMS_SEGMENTS } from "../sms";
 
-const LINK = "https://happyclient.io/collect/acme";
+const LINK = "https://reviews.example.test/collect/acme";
 const TEMPLATE = "Hi {first_name}, share a few words: {form_link} Reply STOP to opt out.";
 const people = (count: number, prefix = "+1904555") =>
   Array.from({ length: count }, (_, i) => ({ phone: `${prefix}${String(i).padStart(4, "0")}`, first_name: "Sam" }));

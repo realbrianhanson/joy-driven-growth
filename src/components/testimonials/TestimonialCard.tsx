@@ -24,10 +24,14 @@ interface TestimonialCardProps {
   onFeature: (id: string, featured: boolean) => void;
   onEdit: (id: string) => void;
   onDelete: (id: string) => void;
+  /** False for a view-only team member. Hides every action that changes data. */
+  canEdit?: boolean;
+  /** Only the account owner may delete. */
+  canDelete?: boolean;
 }
 
 /** One testimonial in the inbox. Every action works by touch; nothing hides behind hover. */
-export function TestimonialCard({ testimonial: t, selected, onSelect, onOpen, onStatus, onFeature, onEdit, onDelete }: TestimonialCardProps) {
+export function TestimonialCard({ testimonial: t, selected, onSelect, onOpen, onStatus, onFeature, onEdit, onDelete, canEdit = true, canDelete = true }: TestimonialCardProps) {
   const status = t.status ?? "pending";
   const text = (t.content ?? "").trim();
   const role = roleLine(t.author_title, t.author_company);
@@ -51,6 +55,7 @@ export function TestimonialCard({ testimonial: t, selected, onSelect, onOpen, on
           />
           <StatusBadge status={status} />
         </div>
+        {canEdit ? (
         <button
           type="button"
           onClick={() => onFeature(t.id, !t.is_featured)}
@@ -60,6 +65,9 @@ export function TestimonialCard({ testimonial: t, selected, onSelect, onOpen, on
         >
           <Star className={cn("h-4 w-4", t.is_featured && "fill-gold text-gold")} strokeWidth={1.75} />
         </button>
+        ) : (
+          t.is_featured && <Star className="m-1.5 h-4 w-4 fill-gold text-gold" strokeWidth={1.75} aria-label="Featured" />
+        )}
       </div>
 
       <button type="button" onClick={() => onOpen(t.id)} className="flex flex-1 flex-col px-5 pb-4 pt-3 text-left outline-none">
@@ -98,6 +106,7 @@ export function TestimonialCard({ testimonial: t, selected, onSelect, onOpen, on
           {timeAgo(t.created_at)} · {sourceLabel(t.source)}
           {sales > 0 && <span className="ml-1.5 font-semibold text-success">· {formatCurrency(sales)}</span>}
         </p>
+        {canEdit && (
         <div className="flex shrink-0 items-center gap-1">
           {status === "pending" && (
             <Button size="sm" className="h-8" onClick={() => onStatus(t.id, "approved")}>
@@ -129,13 +138,18 @@ export function TestimonialCard({ testimonial: t, selected, onSelect, onOpen, on
               <DropdownMenuItem onSelect={() => onEdit(t.id)}>
                 <Pencil className="mr-2 h-4 w-4" /> Edit
               </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={() => onDelete(t.id)} className="text-destructive focus:text-destructive">
-                <Trash2 className="mr-2 h-4 w-4" /> Delete
-              </DropdownMenuItem>
+              {canDelete && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => onDelete(t.id)} className="text-destructive focus:text-destructive">
+                    <Trash2 className="mr-2 h-4 w-4" /> Delete
+                  </DropdownMenuItem>
+                </>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
+        )}
       </div>
     </article>
   );

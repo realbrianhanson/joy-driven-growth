@@ -3,6 +3,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "./use-auth";
 import { useWorkspace } from "./use-workspace";
 import { Database } from "@/integrations/supabase/types";
+import { requireChanged } from "@/lib/writes";
 
 type Widget = Database["public"]["Tables"]["widgets"]["Row"];
 type WidgetInsert = Database["public"]["Tables"]["widgets"]["Insert"];
@@ -96,8 +97,9 @@ export const useDeleteWidget = () => {
 
   return useMutation({
     mutationFn: async (id: string) => {
-      const { error } = await supabase.from("widgets").delete().eq("id", id);
+      const { error, count } = await supabase.from("widgets").delete({ count: "exact" }).eq("id", id);
       if (error) throw error;
+      requireChanged(count);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["widgets"] });

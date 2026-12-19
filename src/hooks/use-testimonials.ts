@@ -3,6 +3,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useWorkspace } from "./use-workspace";
 import type { Database } from "@/integrations/supabase/types";
 import type { ImportRow, TestimonialRow, TestimonialStatus } from "@/lib/testimonial";
+import { requireChanged } from "@/lib/writes";
 
 type TestimonialInsert = Database["public"]["Tables"]["testimonials"]["Insert"];
 type TestimonialUpdate = Database["public"]["Tables"]["testimonials"]["Update"];
@@ -68,7 +69,8 @@ export const useSetTestimonialStatus = () => {
         )
         .in("id", ids);
       if (error) throw error;
-      return count ?? ids.length;
+      // A view-only team member's change is refused without an error.
+      return requireChanged(count) ?? ids.length;
     },
     onSuccess: invalidate,
   });
@@ -81,7 +83,8 @@ export const useDeleteTestimonials = () => {
       if (ids.length === 0) return 0;
       const { error, count } = await supabase.from("testimonials").delete({ count: "exact" }).in("id", ids);
       if (error) throw error;
-      return count ?? ids.length;
+      // Only the account owner may delete. Anyone else changes zero rows.
+      return requireChanged(count) ?? ids.length;
     },
     onSuccess: invalidate,
   });
