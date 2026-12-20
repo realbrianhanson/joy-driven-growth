@@ -12,8 +12,9 @@ This project works on its own after you remix it. It holds no address, inbox or 
 
 | What | Where | Value |
 | --- | --- | --- |
-| Domain in copied links | `SITE_SETTINGS.publicUrl` in `src/lib/config.ts` | `https://your-domain.com`. Leave it empty to use the address the app is served from. |
-| Sales inbox on the plan pages | `SITE_SETTINGS.salesEmail` in `src/lib/config.ts` | Your address. While it is empty the contact buttons are hidden and the plan page says paid plans are not available. |
+| Domain in copied links | `SITE_SETTINGS.publicUrl` in `src/lib/site-settings.ts` | `https://your-domain.com`. Leave it empty to use the address the app is served from. |
+| Domain in share previews | The same `SITE_SETTINGS.publicUrl` | Filled in when the app is built. While it is empty the page ships without a fixed address and uses the one it is served from. |
+| Sales inbox on the plan pages | `SITE_SETTINGS.salesEmail` in `src/lib/site-settings.ts` | Your address. While it is empty the contact buttons are hidden and the plan page says paid plans are not available. |
 | Domain in emails and texts | Secret `PUBLIC_APP_URL` | The same domain as above. |
 | Invite sender | Secrets `RESEND_API_KEY` and `INVITE_FROM_EMAIL` | A sender on a domain you verified in Resend, such as `Acme <invites@your-domain.com>`. Until both are set, no email is sent and you copy the invite link from the Team page. |
 | Search and share tags | `index.html` | Replace the canonical link, the `og:url`, the two image links and the `url` in the JSON block with your domain. |

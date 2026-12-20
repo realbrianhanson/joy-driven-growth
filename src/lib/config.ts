@@ -1,21 +1,8 @@
 import { resolveSite } from "@/lib/site";
+import { PINNED_BACKEND, SITE_SETTINGS } from "@/lib/site-settings";
 
-/**
- * Site settings. Edit these two values when you run your own copy.
- *
- * publicUrl: your own domain, such as "https://reviews.example.com". Leave it
- *   empty and every copied link uses the address the app is served from.
- * salesEmail: the inbox for plan questions. Leave it empty and the app hides
- *   the contact buttons.
- */
-export const SITE_SETTINGS = {
-  publicUrl: "",
-  salesEmail: "",
-};
-
-// VITE_PUBLIC_APP_URL belongs to one backend only. A copy of this project gets
-// a new backend, so it never inherits that address. See src/lib/site.ts.
-const PINNED_BACKEND = "7hpe8hx3j1";
+// The values to edit live in src/lib/site-settings.ts.
+export { SITE_SETTINGS };
 
 const site = resolveSite({
   configuredUrl: SITE_SETTINGS.publicUrl,

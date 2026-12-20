@@ -22,7 +22,7 @@ export function fingerprint(value: string): string {
 }
 
 export interface SiteInput {
-  /** Set by hand in src/lib/config.ts. Wins over everything else. */
+  /** Set by hand in src/lib/site-settings.ts. Wins over everything else. */
   configuredUrl?: string;
   configuredSalesEmail?: string;
   /** Build settings. */
